@@ -1,6 +1,8 @@
 package guild
 
 import (
+	"database/sql"
+	"errors"
 	"log"
 
 	"github.com/sonastea/hypebot/internal/datastore"
@@ -33,96 +35,36 @@ func NewGuildStore(store datastore.BaseStore) *Store {
 }
 
 func (gs *Store) Add(guild_id string) {
-	stmt, err := gs.DB().Prepare("INSERT OR IGNORE INTO Guild (UID) VALUES (?);")
+	_, err := gs.DB().Exec(`INSERT INTO Guild (UID) VALUES (?)
+		ON CONFLICT(UID) DO UPDATE SET active = 1 WHERE active = 0`, guild_id)
 	if err != nil {
 		log.Println(err)
-	}
-
-	res, err := stmt.Exec(guild_id)
-	if err != nil {
-		log.Println(err)
-	}
-	defer stmt.Close()
-
-	rows, err := res.RowsAffected()
-	if err != nil {
-		log.Println(err)
-	}
-
-	// Check if guild was added because it didn't exist
-	if rows > 0 {
-		log.Printf("Added Guild:%v to database. \n", guild_id)
 	}
 }
 
 func (gs *Store) Find(guild_id string) (bool, error) {
-	stmt, err := gs.DB().Prepare("SELECT UID FROM Guild WHERE Guild.UID = ?;")
-	if err != nil {
-		log.Println(err)
-		return false, err
-	}
-
-	res, err := stmt.Exec(guild_id)
-	if err != nil {
-		log.Println(err)
-		return false, err
-	}
-	defer stmt.Close()
-
-	rows, err := res.RowsAffected()
-	if err != nil {
-		log.Println(err)
-		return false, err
-	}
-
-	if rows > 0 {
-		return true, nil
-	}
-
-	return false, nil
+	var found bool
+	err := gs.DB().QueryRow("SELECT EXISTS(SELECT 1 FROM Guild WHERE UID = ?)", guild_id).Scan(&found)
+	return found, err
 }
 
 func (gs *Store) Get(guild_id string) *Guild {
-	res, err := gs.DB().Query("SELECT UID, Active, CreatedAt, UpdatedAt from Guild Where Guild.UID = ?;", guild_id)
+	g := &Guild{}
+	err := gs.DB().QueryRow("SELECT UID, Active, CreatedAt, UpdatedAt from Guild Where Guild.UID = ?;", guild_id).
+		Scan(&g.UID, &g.Active, &g.CreatedAt, &g.UpdatedAt)
 	if err != nil {
-		log.Println(err)
+		if !errors.Is(err, sql.ErrNoRows) {
+			log.Println(err)
+		}
 		return nil
 	}
-	defer res.Close()
-
-	guild := &Guild{}
-
-	for res.Next() {
-		err = res.Scan(&guild.UID, &guild.Active, &guild.CreatedAt, &guild.UpdatedAt)
-		if err != nil {
-			log.Println(err)
-			return nil
-		}
-	}
-
-	return guild
+	return g
 }
 
 func (gs *Store) Remove(guild_id string) {
-	stmt, err := gs.DB().Prepare("UPDATE Guild SET active = 0 WHERE Guild.UID = ?;")
+	_, err := gs.DB().Exec("UPDATE Guild SET active = 0 WHERE Guild.UID = ?;", guild_id)
 	if err != nil {
 		log.Println(err)
-	}
-
-	res, err := stmt.Exec(guild_id)
-	if err != nil {
-		log.Println(err)
-	}
-
-	rows, err := res.RowsAffected()
-	if err != nil {
-		log.Println(err)
-	}
-
-	defer stmt.Close()
-
-	if rows > 0 {
-		log.Printf("GuildID:%v is now inactive. \n", guild_id)
 	}
 }
 

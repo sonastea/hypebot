@@ -35,7 +35,8 @@ const Schema string = `
     CONSTRAINT "Guild_PK" PRIMARY KEY("id" AUTOINCREMENT)
     FOREIGN KEY ("Guild_ID") REFERENCES Guild(UID)
     FOREIGN KEY ("User_ID") REFERENCES User(UID)
-    );`
+    );
+    CREATE INDEX IF NOT EXISTS user_membership ON User (guild_id, UID);`
 
 var (
 	DB *sql.DB
