@@ -49,13 +49,12 @@ func (hs *HypeServer) Run() chan os.Signal {
 	}()
 
 	cleanup := make(chan os.Signal, 1)
-	signal.Notify(cleanup, os.Interrupt, syscall.SIGINT)
+	signal.Notify(cleanup, os.Interrupt, syscall.SIGTERM)
 	return cleanup
 }
 
 func (hs *HypeServer) Stop(sig chan os.Signal) error {
 	signal.Stop(sig)
-	close(sig)
 
 	ctx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
 	defer cancel()

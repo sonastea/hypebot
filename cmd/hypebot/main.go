@@ -2,6 +2,7 @@ package main
 
 import (
 	"log"
+	"os/signal"
 
 	"github.com/sonastea/hypebot/internal/database"
 	"github.com/sonastea/hypebot/internal/hypebot"
@@ -23,7 +24,7 @@ func main() {
 		log.Fatal()
 	}
 
-	defer close(botChan)
+	defer signal.Stop(botChan)
 
 	<-botChan
 	log.Println("Received stop signal, shutting down hypebot...")

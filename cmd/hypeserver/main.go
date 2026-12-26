@@ -31,8 +31,6 @@ func main() {
 
 	srvChan := hs.Run()
 
-	// Stop closes the channel, so it must run exactly once even if more
-	// interrupts were buffered.
 	<-srvChan
 	if err := hs.Stop(srvChan); err != nil {
 		log.Fatalln(err)
