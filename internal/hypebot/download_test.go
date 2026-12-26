@@ -34,6 +34,9 @@ for arg; do
 done
 if [ -n "$FAKE_YTDLP_AUDIO" ]; then
 	ffmpeg -nostdin -loglevel error -f lavfi -i "sine=frequency=440:duration=1" -c:a libopus "songs/$out" || exit 1
+else
+	# A failed download may have already created its output.
+	touch "songs/$out"
 fi
 printf '%s' "$FAKE_YTDLP_JSON"
 exit "${FAKE_YTDLP_EXIT:-0}"
@@ -157,6 +160,9 @@ func TestDownloadVideoFailures(t *testing.T) {
 			assert.EqualError(t, err, tt.wantErr)
 			assert.Empty(t, path)
 			assert.Len(t, calls(), 2, "validation then download")
+			entries, err := os.ReadDir("songs")
+			require.NoError(t, err)
+			assert.Empty(t, entries, "a failed download leaves no audio behind")
 		})
 	}
 }

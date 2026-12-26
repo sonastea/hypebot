@@ -139,17 +139,15 @@ func (hb *HypeBot) downloadVideo(url, start_time, duration string) (file_path st
 
 	// Create songs directory if it doesn't exist
 	songsDir := dir + "/songs/"
-	if _, err := os.Stat(songsDir); errors.Is(err, os.ErrNotExist) {
-		err := os.Mkdir(songsDir, os.ModePerm)
-		if err != nil {
-			log.Printf("It seems like the directory could not be created: %v", err)
-			return "", err
-		}
+	if err := os.MkdirAll(songsDir, os.ModePerm); err != nil {
+		return "", err
 	}
 	fileName := uuid.New().String()
 	fileNameComp := uuid.New().String()
 	opusFile := songsDir + fileName + ".opus"
 	opusFileComp := songsDir + fileNameComp + ".opus"
+	defer removeFile(opusFile)
+	defer removeFile(opusFileComp)
 	filePath = fmt.Sprintf("./songs/%s.dca", fileName)
 
 	args := buildArgs(url, fileName+".opus", start_time, duration)
@@ -203,7 +201,10 @@ func (hb *HypeBot) downloadVideo(url, start_time, duration string) (file_path st
 
 	// Convert opus to dca so we can send to discord voice
 	log.Println("Converting " + fileName + ".opus to " + fileName + ".dca")
-	encodeSession, _ := dca.EncodeFile(opusFileComp, dca.StdEncodeOptions)
+	encodeSession, err := dca.EncodeFile(opusFileComp, dca.StdEncodeOptions)
+	if err != nil {
+		return "", err
+	}
 	defer encodeSession.Cleanup()
 
 	dcaFile, err := os.Create(songsDir + fileName + ".dca")
@@ -212,19 +213,10 @@ func (hb *HypeBot) downloadVideo(url, start_time, duration string) (file_path st
 		return "", err
 	}
 
-	_, err = io.Copy(dcaFile, encodeSession)
-	dcaFile.Close() // Close before cleanup regardless of error
-	if err != nil {
-		log.Printf("unable to write to %s: %v", songsDir+fileName+".dca", err)
+	_, copyErr := io.Copy(dcaFile, encodeSession)
+	if err := errors.Join(copyErr, dcaFile.Close(), encodeSession.Error()); err != nil {
+		removeFile(filePath)
 		return "", err
-	}
-
-	if err := os.Remove(opusFile); err != nil {
-		log.Printf("failed to remove temp file %s: %v", opusFile, err)
-	}
-
-	if err := os.Remove(opusFileComp); err != nil {
-		log.Printf("failed to remove temp file %s: %v", opusFileComp, err)
 	}
 
 	log.Printf("Created theme song: %v • %v.dca \n", videoMetaData.Title, fileName)
