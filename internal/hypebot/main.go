@@ -162,25 +162,39 @@ func (hb *HypeBot) disableCommands() {
 	hb.disabledCommands = disabledCommands
 }
 
-func (hb *HypeBot) handleCommands() {
-	commandHandlers := map[string]func(s *discordgo.Session, i *discordgo.InteractionCreate){
-		"clear": hb.clearCommand,
-		"set":   hb.setCommand,
+func (hb *HypeBot) handleInteraction(s *discordgo.Session, i *discordgo.InteractionCreate) {
+	if i.Interaction == nil || i.Type != discordgo.InteractionApplicationCommand {
+		return
 	}
+	data, ok := i.Data.(discordgo.ApplicationCommandInteractionData)
+	if !ok {
+		return
+	}
+	var handler InteractionCreateHandler
+	switch data.Name {
+	case "clear":
+		handler = hb.clearCommand
+	case "set":
+		handler = hb.setCommand
+	default:
+		return
+	}
+	if i.GuildID == "" || i.Member == nil || i.Member.User == nil || i.Member.User.ID == "" {
+		s.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{
+			Type: discordgo.InteractionResponseChannelMessageWithSource,
+			Data: &discordgo.InteractionResponseData{
+				Flags:   discordgo.MessageFlagsEphemeral,
+				Content: "Use this command in a server.",
+			},
+		})
+		return
+	}
+	applyMiddlewares(handler, []Middleware{hb.cmdCheckMiddleware(data.Name)})(s, i)
+}
 
+func (hb *HypeBot) handleCommands() {
 	hb.disableCommands()
-
-	hb.s.AddHandler(func(s *discordgo.Session, i *discordgo.InteractionCreate) {
-		name := i.ApplicationCommandData().Name
-
-		if handler, ok := commandHandlers[name]; ok {
-			readyHandler := applyMiddlewares(handler, []Middleware{
-				hb.cmdCheckMiddleware(name),
-			})
-
-			readyHandler(s, i)
-		}
-	})
+	hb.s.AddHandler(hb.handleInteraction)
 
 	for i, v := range commands {
 		if hb.disabledCommands[v.Name] {

@@ -2,6 +2,7 @@ package hypebot
 
 import (
 	"fmt"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -321,4 +322,40 @@ func FuzzSetURL(f *testing.F) {
 			require.True(t, strings.HasSuffix(link, string(generated)))
 		}
 	})
+}
+
+func TestGuildCommands(t *testing.T) {
+	hb := testBot(t)
+	s, err := discordgo.New("Bot offline")
+	require.NoError(t, err)
+	calls := fakeDiscordAPI(t, s, http.StatusOK)
+	i := &discordgo.InteractionCreate{Interaction: &discordgo.Interaction{}}
+	hb.handleInteraction(s, i)
+	require.Empty(t, *calls)
+	i.Type = discordgo.InteractionApplicationCommand
+	for _, command := range commands {
+		i.Data = discordgo.ApplicationCommandInteractionData{Name: command.Name}
+		for _, member := range []*discordgo.Member{nil, {}, {User: &discordgo.User{ID: "u"}}} {
+			i.GuildID = "g"
+			if member != nil && member.User != nil {
+				i.GuildID = ""
+			}
+			i.Member = member
+			*calls = nil
+			hb.handleInteraction(s, i)
+			require.Len(t, *calls, 1)
+			require.Contains(t, (*calls)[0].body, "Use this command in a server.")
+		}
+	}
+
+	// Setting a song does not require joining voice first (no User row).
+	t.Chdir(t.TempDir())
+	require.NoError(t, os.WriteFile("new.dca", nil, 0600))
+	require.Equal(t, themesong.SONG_ADDED_SUCCESS, hb.setThemesong("new.dca", "g", "u"))
+	i.GuildID = "g"
+	i.Data = discordgo.ApplicationCommandInteractionData{Name: "clear"}
+	hb.handleInteraction(s, i)
+	require.Contains(t, (*calls)[len(*calls)-1].body, themesong.SONG_REMOVED_SUCCESS)
+	_, found := hb.userStore.GetThemesong("g", "u")
+	require.False(t, found)
 }
