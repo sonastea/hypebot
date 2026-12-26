@@ -73,8 +73,12 @@ func stats(gs *guild.Store, us *user.Store) http.Handler {
 		enableCors(w, r)
 
 		// Request-local: handlers run concurrently.
-		servers, _ := gs.GetTotalServed()
-		users, _ := us.GetTotalServed()
+		servers, serversOK := gs.GetTotalServed()
+		users, usersOK := us.GetTotalServed()
+		if !serversOK || !usersOK {
+			http.Error(w, "Statistics unavailable", http.StatusServiceUnavailable)
+			return
+		}
 
 		data := map[string]string{
 			"servers": strconv.FormatUint(servers, 10),

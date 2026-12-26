@@ -2,6 +2,7 @@ package hypeserver
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -122,6 +123,34 @@ func TestStats(t *testing.T) {
 			rec := httptest.NewRecorder()
 			hs.server.Handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/stats", nil))
 			assert.JSONEq(t, `{"servers":"2","users":"3"}`, rec.Body.String())
+		})
+	}
+	wg.Wait()
+}
+
+func TestStatsIsolation(t *testing.T) {
+	var wg sync.WaitGroup
+	for n := range 8 {
+		store := testutils.NewStore(t)
+		gs := guild.NewGuildStore(store)
+		for i := range n {
+			gs.Add(fmt.Sprint(i))
+		}
+		handler := stats(gs, user.NewUserStore(store))
+		if n == 0 {
+			require.NoError(t, store.DB().Close())
+		}
+		wg.Go(func() {
+			for range 10 {
+				w := httptest.NewRecorder()
+				handler.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/stats", nil))
+				if n == 0 {
+					assert.Equal(t, http.StatusServiceUnavailable, w.Code)
+					return
+				}
+				assert.Equal(t, http.StatusOK, w.Code)
+				assert.JSONEq(t, fmt.Sprintf(`{"servers":"%d","users":"0"}`, n), w.Body.String())
+			}
 		})
 	}
 	wg.Wait()
