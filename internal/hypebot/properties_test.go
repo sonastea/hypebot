@@ -5,9 +5,12 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
+	"time"
 
+	"github.com/bwmarrin/discordgo"
 	"github.com/sonastea/hypebot/internal/database"
 	"github.com/sonastea/hypebot/internal/datastore"
 	"github.com/sonastea/hypebot/internal/datastore/guild"
@@ -175,6 +178,58 @@ func TestLegacyMembershipAndSongDuplicates(t *testing.T) {
 	}
 }
 
+func FuzzSetTimes(f *testing.F) {
+	f.Add("-1s", "5")
+	f.Add("0s", "NaN")
+	f.Add("1m2.5s", "1e1")
+	f.Add("9m45s", "15")
+	f.Fuzz(func(t *testing.T, start, duration string) {
+		opts := makeCommandOptions("https://youtu.be/dQw4w9WgXcQ", start, duration)
+		_, gotStart, gotDuration, err := sanitizeSetCommand(opts)
+		st, stErr := time.ParseDuration(start)
+		d, dErr := strconv.ParseFloat(duration, 64)
+		valid := stErr == nil && st >= 0 && dErr == nil && d > 0 && d <= 15
+		require.Equal(t, valid, err == nil)
+		if valid {
+			require.Equal(t, strconv.FormatFloat(st.Seconds(), 'f', -1, 64), gotStart)
+			require.Equal(t, strconv.FormatFloat(d, 'f', -1, 64), gotDuration)
+			require.False(t, (VideoMetaData{Duration: st.Seconds()}).validStart(gotStart))
+			require.True(t, (VideoMetaData{Duration: st.Seconds() + 1}).validStart(gotStart))
+		}
+	})
+}
+
+func FuzzSetOptions(f *testing.F) {
+	for i := range 8 {
+		f.Add(uint8(i))
+	}
+	f.Fuzz(func(t *testing.T, op uint8) {
+		const link = "https://youtu.be/dQw4w9WgXcQ"
+		opts := makeCommandOptions(link, "0s", "2")
+		i := op % 3
+		switch op % 8 {
+		case 0:
+			opts[i] = nil
+		case 1:
+			opts[i].Type = discordgo.ApplicationCommandOptionInteger
+		case 2:
+			opts[i].Value = nil
+		case 3:
+			opts = append(opts, opts[i])
+		case 4:
+			opts = opts[:i]
+		default:
+			opts[0], opts[i] = opts[i], opts[0]
+			got, _, _, err := sanitizeSetCommand(opts)
+			require.NoError(t, err)
+			require.Equal(t, link, got)
+			return
+		}
+		_, _, _, err := sanitizeSetCommand(opts)
+		require.Error(t, err)
+	})
+}
+
 func FuzzMembership(f *testing.F) {
 	f.Add([]byte{0, 4, 0, 1, 5})
 	f.Add([]byte{2, 2, 2, 3, 10, 11})
@@ -229,4 +284,41 @@ func TestClosedStores(t *testing.T) {
 	hb.userStore.Add(user.User{Guild_ID: "g", UID: "u"})
 	_, found := hb.userStore.GetThemesong("g", "u")
 	require.False(t, found)
+}
+
+func FuzzSetURL(f *testing.F) {
+	const id = "dQw4w9WgXcQ"
+	for _, raw := range []string{
+		"https://example.org/?next=https://youtu.be/" + id,
+		"--flag=youtu.be/" + id, "https://youtu.be@example.com/" + id,
+		"youtu.be/" + id, "https://www.youtube.com/watch?v=" + id + "&list=123",
+		"http://m.youtube.com/shorts/" + id, "https://youtube.com/embed/" + id,
+	} {
+		f.Add(raw)
+	}
+	f.Fuzz(func(t *testing.T, raw string) {
+		_, _, _, err := sanitizeSetCommand(makeCommandOptions("https://example.org/"+raw, "0s", "5"))
+		require.Error(t, err)
+		link, _, _, err := sanitizeSetCommand(makeCommandOptions(raw, "0s", "5"))
+		if err == nil {
+			require.Regexp(t, `^https://(www\.youtube\.com/watch\?v=|youtu\.be/)[a-zA-Z0-9_-]{11}$`, link)
+			again, ok := youtubeURL(link)
+			require.True(t, ok)
+			require.Equal(t, link, again)
+			for _, args := range [][]string{validationArgs(link), buildArgs(link, "a.opus", "0", "5")} {
+				require.Equal(t, []string{"--", link}, args[len(args)-2:])
+			}
+		}
+		// Generate a valid ID from arbitrary bytes, independent of the parser.
+		const alphabet = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_"
+		generated := []byte(id)
+		for j := 0; j < min(len(raw), len(generated)); j++ {
+			generated[j] = alphabet[int(raw[j])%len(alphabet)]
+		}
+		for _, prefix := range []string{"youtu.be/", "https://www.youtube.com/watch?v=", "http://m.youtube.com/shorts/", "youtube.com/embed/"} {
+			link, ok := youtubeURL(prefix + string(generated))
+			require.True(t, ok)
+			require.True(t, strings.HasSuffix(link, string(generated)))
+		}
+	})
 }

@@ -3,8 +3,10 @@ package hypebot
 import (
 	"fmt"
 	"log"
+	"net/url"
 	"regexp"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/bwmarrin/discordgo"
@@ -83,27 +85,66 @@ func (hb *HypeBot) setCommand(s *discordgo.Session, i *discordgo.InteractionCrea
 	editReply(s, i, hb.setThemesong(filePath, i.GuildID, i.Member.User.ID))
 }
 
+var videoID = regexp.MustCompile(`^[a-zA-Z0-9_-]{11}$`)
+
+func youtubeURL(raw string) (string, bool) {
+	if !strings.Contains(raw, "://") {
+		raw = "https://" + raw
+	}
+	u, err := url.Parse(raw)
+	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.User != nil {
+		return "", false
+	}
+	path := strings.TrimSuffix(u.Path, "/")
+	switch strings.ToLower(u.Host) {
+	case "youtu.be", "www.youtu.be":
+		id := strings.TrimPrefix(path, "/")
+		return "https://youtu.be/" + id, videoID.MatchString(id)
+	case "youtube.com", "www.youtube.com", "m.youtube.com", "music.youtube.com":
+		var id string
+		if path == "/watch" {
+			id = u.Query().Get("v")
+		} else {
+			kind, value, _ := strings.Cut(strings.TrimPrefix(path, "/"), "/")
+			switch kind {
+			case "embed", "shorts", "live", "v":
+				id = value
+			}
+		}
+		return "https://www.youtube.com/watch?v=" + id, videoID.MatchString(id)
+	}
+	return "", false
+}
+
 func sanitizeSetCommand(args []*discordgo.ApplicationCommandInteractionDataOption) (string, string, string, error) {
-	validUrl, _ := regexp.MatchString(`(?:https?:\/\/)?(?:www\.)?youtu\.?be(?:\.com)?\/?.*(?:watch|embed)?(?:.*v=|v\/|\/)([\w\-_]+)\&?`, args[0].StringValue())
-	if !validUrl {
-		return "", "", "", fmt.Errorf("`%v` is not a valid url.", args[0].StringValue())
+	if len(args) != 3 {
+		return "", "", "", fmt.Errorf("expected song URL, start time and duration")
 	}
-
-	start_time, err := time.ParseDuration(args[1].StringValue())
+	values := make(map[string]string, 3)
+	for _, arg := range args {
+		if arg == nil || arg.Type != discordgo.ApplicationCommandOptionString {
+			return "", "", "", fmt.Errorf("invalid /set option")
+		}
+		value, ok := arg.Value.(string)
+		if _, duplicate := values[arg.Name]; !ok || duplicate {
+			return "", "", "", fmt.Errorf("invalid /set option")
+		}
+		values[arg.Name] = value
+	}
+	link, ok := youtubeURL(values["song-url"])
+	if !ok {
+		return "", "", "", fmt.Errorf("`%s` is not a valid url.", values["song-url"])
+	}
+	start, err := time.ParseDuration(values["start-time"])
+	if err != nil || start < 0 {
+		return "", "", "", fmt.Errorf("start time must be a non-negative timestamp, e.g. 1m30s")
+	}
+	dur, err := strconv.ParseFloat(values["duration"], 64)
 	if err != nil {
-		return "", "", "", fmt.Errorf("`%v`", err.Error())
+		return "", "", "", fmt.Errorf("invalid duration")
 	}
-
-	dur, err := strconv.ParseFloat(args[2].StringValue(), 64)
-	if err != nil {
-		return "", "", "", fmt.Errorf("`%v` is not a valid time.", dur)
+	if !(dur > 0 && dur <= 15) {
+		return "", "", "", fmt.Errorf("duration can't be less than or equal to **`0`** or greater than **`15`**.")
 	}
-
-	if dur <= 0 || dur > 15 {
-		return "", "", "", fmt.Errorf("duration `%v` can't be less than **`0`** or greater than **`15`**.", dur)
-	}
-
-	convert_start_time := strconv.FormatFloat(start_time.Seconds(), 'f', -1, 64)
-
-	return args[0].StringValue(), convert_start_time, args[2].StringValue(), nil
+	return link, strconv.FormatFloat(start.Seconds(), 'f', -1, 64), strconv.FormatFloat(dur, 'f', -1, 64), nil
 }

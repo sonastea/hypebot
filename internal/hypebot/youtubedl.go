@@ -26,11 +26,11 @@ const (
 )
 
 type VideoMetaData struct {
-	ID          string `json:"id"`
-	Title       string `json:"title"`
-	OriginalURL string `json:"original_url"`
-	UploadDate  string `json:"upload_date"`
-	Duration    uint64 `json:"duration"`
+	ID          string  `json:"id"`
+	Title       string  `json:"title"`
+	OriginalURL string  `json:"original_url"`
+	UploadDate  string  `json:"upload_date"`
+	Duration    float64 `json:"duration"`
 }
 
 // Each download has a fresh UUID. On failure discard only that new file.
@@ -170,12 +170,7 @@ func (hb *HypeBot) downloadVideo(url, start_time, duration string) (file_path st
 	}
 
 	// Check for valid start time
-	st, err := strconv.ParseUint(start_time, 10, 64)
-	if err != nil {
-		return "", err
-	}
-
-	if st > videoMetaData.Duration {
+	if !videoMetaData.validStart(start_time) {
 		return "", fmt.Errorf("Invalid start time ⚠️")
 	}
 
@@ -224,15 +219,13 @@ func (hb *HypeBot) downloadVideo(url, start_time, duration string) (file_path st
 	return filePath, nil
 }
 
-func (hb *HypeBot) validateUrl(url string) (bool, error) {
-	ytdl, err := exec.LookPath("yt-dlp")
-	if err != nil {
-		log.Printf("{yt-dlp}-not_found: %v", err)
-		return false, fmt.Errorf("There was an error processing your command :warning:")
-	}
+func (m VideoMetaData) validStart(start string) bool {
+	seconds, err := strconv.ParseFloat(start, 64)
+	return err == nil && seconds >= 0 && seconds < m.Duration
+}
 
+func validationArgs(url string) []string {
 	args := []string{
-		url,
 		"--extract-audio",
 		"--ignore-errors",
 		"--no-playlist",
@@ -241,10 +234,17 @@ func (hb *HypeBot) validateUrl(url string) (bool, error) {
 		"--simulate",
 	}
 
-	args = appendCommonYtdlpArgs(args)
+	return append(appendCommonYtdlpArgs(args), "--", url)
+}
 
+func (hb *HypeBot) validateUrl(url string) (bool, error) {
+	ytdl, err := exec.LookPath("yt-dlp")
+	if err != nil {
+		log.Printf("{yt-dlp}-not_found: %v", err)
+		return false, fmt.Errorf("There was an error processing your command :warning:")
+	}
 	var stdout, stderr bytes.Buffer
-	cmd := exec.Command(ytdl, args...)
+	cmd := exec.Command(ytdl, validationArgs(url)...)
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
 
@@ -327,7 +327,6 @@ func appendCommonYtdlpArgs(args []string) []string {
 
 func buildArgs(url, opusFile, start_time, duration string) []string {
 	args := []string{
-		url,
 		"-v",
 		"--extract-audio",
 		"--ignore-errors",
@@ -344,7 +343,7 @@ func buildArgs(url, opusFile, start_time, duration string) []string {
 		"--downloader-args", fmt.Sprintf("ffmpeg:-ss %s -t %s -b:a 96k", start_time, duration),
 	}
 
-	return appendCommonYtdlpArgs(args)
+	return append(appendCommonYtdlpArgs(args), "--", url)
 }
 
 func (hb *HypeBot) playTrack(vc *discordgo.VoiceConnection, trackPath string) error {

@@ -148,6 +148,7 @@ func TestDownloadVideoFailures(t *testing.T) {
 		{"download fails", "1", "", "0", "There was an error processing your request ⚠️"},
 		{"no metadata returned", "0", "", "0", "Unable to retrieve requested audio ⚠️"},
 		{"start time past the end of the video", "0", `{"id":"abc","duration":60}`, "61", "Invalid start time ⚠️"},
+		{"start time exactly at the end", "0", `{"id":"abc","duration":60.5}`, "60.5", "Invalid start time ⚠️"},
 		// yt-dlp exits 101 when --max-downloads stops it; the download still counts.
 		{"max-downloads exit is not a failure", "101", `{"id":"abc","duration":60}`, "61", "Invalid start time ⚠️"},
 	} {

@@ -137,8 +137,8 @@ func TestSanitizeSetCommand(t *testing.T) {
 		name, url, start, duration, wantError string
 	}{
 		{"invalid URL", "https://example.com/video", "0s", "5", "is not a valid url"},
-		{"invalid start time", watchURL, "invalid", "5", "invalid duration"},
-		{"invalid duration", watchURL, "0s", "abc", "is not a valid time"},
+		{"invalid start time", watchURL, "invalid", "5", "start time must be a non-negative timestamp"},
+		{"invalid duration", watchURL, "0s", "abc", "invalid duration"},
 		{"zero duration", watchURL, "0s", "0", "can't be less than"},
 		{"negative duration", watchURL, "0s", "-5", "can't be less than"},
 		{"over maximum duration", watchURL, "0s", "16", "greater than"},
