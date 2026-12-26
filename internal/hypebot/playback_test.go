@@ -35,16 +35,15 @@ func TestPlaybackQueue(t *testing.T) {
 	require.Equal(t, queued, pb.enqueue(botChannel, "second.dca"))
 	require.Equal(t, busy, pb.enqueue(otherChannel, "other.dca"), "one channel at a time")
 
-	track, ok := pb.current()
+	track, ok := pb.take()
 	require.True(t, ok)
 	assert.Equal(t, "first.dca", track)
 
-	require.True(t, pb.advance(), "more tracks remain")
-	track, _ = pb.current()
+	track, ok = pb.take()
+	require.True(t, ok, "more tracks remain")
 	assert.Equal(t, "second.dca", track)
 
-	require.False(t, pb.advance(), "last track finished")
-	_, ok = pb.current()
+	_, ok = pb.take()
 	assert.False(t, ok)
 
 	// The player is now leaving the channel; the guild stays claimed.
@@ -56,7 +55,9 @@ func TestPlaybackQueue(t *testing.T) {
 	assert.Equal(t, botChannel, channel)
 	assert.Equal(t, []string{"late.dca"}, queue)
 
-	require.False(t, pb.advance())
+	track, ok = pb.take()
+	require.True(t, ok)
+	require.Equal(t, "late.dca", track)
 	require.False(t, pb.finish(), "nothing left: the guild becomes idle")
 	playing, channel, queue = pb.state()
 	assert.False(t, playing)
@@ -64,8 +65,9 @@ func TestPlaybackQueue(t *testing.T) {
 	assert.Empty(t, queue)
 
 	assert.Equal(t, startPlayback, pb.enqueue(otherChannel, "other.dca"), "an idle guild can play in any channel")
-	pb.reset()
-	assert.Equal(t, startPlayback, pb.enqueue(botChannel, "again.dca"), "reset frees the guild")
+	pb.take()
+	require.False(t, pb.finish())
+	assert.Equal(t, startPlayback, pb.enqueue(botChannel, "again.dca"), "finish frees the guild")
 }
 
 func TestPlaybackConcurrentEnqueue(t *testing.T) {
@@ -149,23 +151,33 @@ func TestPlayQueueSkipsBadTracks(t *testing.T) {
 	require.NoError(t, os.WriteFile(unplayable, nil, 0o600))
 
 	hb := newVoiceTestBot(t)
-	var pb playback
-	require.Equal(t, startPlayback, pb.enqueue(botChannel, missing))
-	require.Equal(t, queued, pb.enqueue(botChannel, unplayable))
-
-	// Without a gateway the join fails, but it still returns a voice
-	// connection; playing on it fails, like a dropped connection would.
-	vc, err := hb.s.ChannelVoiceJoin(t.Context(), testGuild, botChannel, false, false)
-	require.Error(t, err)
-	require.NotNil(t, vc)
-
-	hb.playQueue(&pb, vc)
-
-	playing, channel, queue := pb.state()
-	assert.Empty(t, queue, "every queued track was attempted instead of stopping at the first failure")
-	assert.True(t, playing, "the guild stays claimed until the player has left the channel")
-	assert.Equal(t, botChannel, channel)
-	assert.False(t, pb.finish(), "after leaving, the guild is freed")
+	pb := hb.guilds.playback("bad-tracks")
+	var attempted []string
+	hb.queueTrack("bad-tracks", botChannel, missing, func() (voicePlayer, error) {
+		if len(attempted) == 0 {
+			require.Equal(t, queued, pb.enqueue(botChannel, unplayable))
+		}
+		// An offline join returns a connection without a working socket.
+		vc, err := hb.s.ChannelVoiceJoin(t.Context(), "bad-tracks", botChannel, false, false)
+		require.Error(t, err)
+		require.NotNil(t, vc)
+		return fakePlayer{
+			onPlay: func(path string) error {
+				attempted = append(attempted, path)
+				return hb.playTrack(vc, path)
+			},
+			onDisconnect: func() {
+				playing, channel, _ := pb.state()
+				assert.True(t, playing, "the guild stays claimed through disconnect")
+				assert.Equal(t, botChannel, channel)
+				leaveVoice(vc)
+			},
+		}, nil
+	})
+	assert.Equal(t, []string{missing, unplayable}, attempted)
+	playing, _, queue := pb.state()
+	assert.Empty(t, queue)
+	assert.False(t, playing, "after leaving, the guild is freed")
 }
 
 func TestSetThemesongReplacesPreviousFile(t *testing.T) {

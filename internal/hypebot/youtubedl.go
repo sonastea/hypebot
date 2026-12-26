@@ -60,57 +60,31 @@ func (hb *HypeBot) removeThemesong(guildID, userID string) string {
 	return hb.setThemesong("", guildID, userID)
 }
 
-// runPlayer joins channelID and plays pb's queue until it drains, then leaves.
-// The caller must have claimed pb with startPlayback. The guild stays claimed
-// until the bot has left the channel, so a new join can never start a second
-// connection mid-teardown; songs queued while leaving are played after
-// rejoining.
-func (hb *HypeBot) runPlayer(pb *playback, guildID, channelID string) {
-	for {
-		// The connection inherits the session's log level; writing it here
-		// would race with the voice goroutines started by the join.
-		ctx, cancel := context.WithTimeout(context.Background(), voiceTimeout)
-		vc, err := hb.s.ChannelVoiceJoin(ctx, guildID, channelID, false, false)
-		cancel()
-		if err != nil {
-			log.Printf("failed to join voice channel %s: %v", channelID, err)
-			if vc != nil {
-				leaveVoice(vc)
-			}
-			// Free the guild so the next join can try again.
-			pb.reset()
-			return
-		}
-
-		hb.playQueue(pb, vc)
-		leaveVoice(vc)
-		if !pb.finish() {
-			return
-		}
-	}
+type discordPlayer struct {
+	hb *HypeBot
+	vc *discordgo.VoiceConnection
 }
 
-// playQueue plays pb's queue on vc until it drains. A track that fails to
-// play is skipped so it does not cost the songs queued behind it.
-func (hb *HypeBot) playQueue(pb *playback, vc *discordgo.VoiceConnection) {
-	for {
-		track, ok := pb.current()
-		if !ok {
-			return
-		}
-
-		if err := hb.playTrack(vc, track); err != nil {
-			log.Printf("skipping track %s: %v", track, err)
-		} else {
-			// Let the audio finish before the next track or leaving. Songs
-			// queued meanwhile are still played.
-			time.Sleep(POST_PLAYBACK_DELAY)
-		}
-
-		if !pb.advance() {
-			return
-		}
+func (hb *HypeBot) joinVoice(guildID, channelID string) (voicePlayer, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), voiceTimeout)
+	defer cancel()
+	vc, err := hb.s.ChannelVoiceJoin(ctx, guildID, channelID, false, false)
+	if vc == nil {
+		return nil, fmt.Errorf("no voice connection for guild %s: %v", guildID, err)
 	}
+	return discordPlayer{hb, vc}, err
+}
+
+func (p discordPlayer) play(path string) error {
+	if err := p.hb.playTrack(p.vc, path); err != nil {
+		return err
+	}
+	time.Sleep(POST_PLAYBACK_DELAY)
+	return nil
+}
+
+func (p discordPlayer) disconnect() {
+	leaveVoice(p.vc)
 }
 
 func (hb *HypeBot) downloadVideo(url, start_time, duration string) (file_path string, err error) {
@@ -376,7 +350,7 @@ func (hb *HypeBot) streamAudio(vc *discordgo.VoiceConnection, decoder *dca.Decod
 			return err
 		}
 		if !sent {
-			return nil // Timed out, stop streaming
+			return errors.New("voice send timed out")
 		}
 	}
 }

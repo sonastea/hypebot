@@ -246,13 +246,13 @@ func (hb *HypeBot) Run() chan os.Signal {
 		return nil
 	}
 
+	hb.s.AddHandler(hb.listenOnJoinServer)
+	hb.s.AddHandler(hb.listenOnLeaveServer)
 	hb.initGuildStore()
 	hb.handleCommands()
 	hb.setCustomStatus()
 
 	hb.s.AddHandler(hb.listenVoiceStateUpdate)
-	hb.s.AddHandler(hb.listenOnJoinServer)
-	hb.s.AddHandler(hb.listenOnLeaveServer)
 
 	log.Printf("%v #%v is now running. Press CTRL-C to exit.\n", hb.s.State.User.Username, hb.s.State.User.Discriminator)
 

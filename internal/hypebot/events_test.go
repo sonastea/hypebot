@@ -91,7 +91,9 @@ func TestVoiceJoinQueuesThemesongs(t *testing.T) {
 
 func TestVoiceJoinFailureLeavesGuildIdle(t *testing.T) {
 	hb := newVoiceTestBot(t)
-	hb.guilds.playback(testGuild).reset()
+	pb := hb.guilds.playback(testGuild)
+	pb.take()
+	require.False(t, pb.finish())
 	require.Equal(t, themesong.SONG_ADDED_SUCCESS, hb.setThemesong("user-a.dca", testGuild, "user-a"))
 
 	for range 2 {

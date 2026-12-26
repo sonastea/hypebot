@@ -29,7 +29,7 @@ const (
 
 // playback is one guild's themesong queue. A guild plays in one voice channel
 // at a time; the goroutine that receives startPlayback from enqueue is the
-// only player until it calls finish (after leaving the channel) or reset.
+// only player until finish reports the queue is empty after disconnecting.
 //
 // All methods are safe for concurrent use. They never block on I/O, so the
 // lock is only held for in-memory bookkeeping.
@@ -59,28 +59,17 @@ func (p *playback) enqueue(channelID, song string) enqueueResult {
 	return startPlayback
 }
 
-// current returns the song that should be playing now.
-func (p *playback) current() (song string, ok bool) {
+// take claims the next song before starting any I/O. A guild removal can
+// then discard pending songs without touching the one already in progress.
+func (p *playback) take() (song string, ok bool) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 
 	if len(p.queue) == 0 {
 		return "", false
 	}
-	return p.queue[0], true
-}
-
-// advance drops the song that just finished and reports whether more songs
-// remain. The guild stays claimed either way; the player must leave the
-// channel and then call finish.
-func (p *playback) advance() bool {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-
-	if len(p.queue) > 0 {
-		p.queue = p.queue[1:]
-	}
-	return len(p.queue) > 0
+	song, p.queue = p.queue[0], p.queue[1:]
+	return song, true
 }
 
 // finish is called by the player after it has left the voice channel. If
@@ -94,22 +83,10 @@ func (p *playback) finish() bool {
 	if len(p.queue) > 0 {
 		return true
 	}
-	p.resetLocked()
-	return false
-}
-
-// reset empties the queue and marks the guild idle, dropping pending songs.
-// The player uses it when it cannot join the channel at all.
-func (p *playback) reset() {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	p.resetLocked()
-}
-
-func (p *playback) resetLocked() {
 	p.playing = false
 	p.channelID = ""
 	p.queue = nil
+	return false
 }
 
 // state returns a snapshot of the playback state.
@@ -157,7 +134,13 @@ func (g *guilds) remove(guildID string) bool {
 	if !g.members[guildID] {
 		return false
 	}
-	delete(g.members, guildID)
+	// Distinguish a removed guild from one whose first GuildCreate is pending.
+	g.members[guildID] = false
+	if p := g.players[guildID]; p != nil {
+		p.mu.Lock()
+		p.queue = nil
+		p.mu.Unlock()
+	}
 	return true
 }
 
@@ -172,13 +155,65 @@ func (g *guilds) has(guildID string) bool {
 func (g *guilds) playback(guildID string) *playback {
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	return g.playbackLocked(guildID)
+}
 
+func (g *guilds) playbackLocked(guildID string) *playback {
 	p, ok := g.players[guildID]
 	if !ok {
 		p = &playback{}
 		g.players[guildID] = p
 	}
 	return p
+}
+
+type voicePlayer interface {
+	play(path string) error
+	disconnect()
+}
+
+func (hb *HypeBot) queueTrack(guildID, channelID, path string, join func() (voicePlayer, error)) {
+	g := hb.guilds
+	g.mu.Lock()
+	if member, known := g.members[guildID]; known && !member {
+		g.mu.Unlock()
+		return
+	}
+	pb := g.playbackLocked(guildID)
+	result := pb.enqueue(channelID, path)
+	g.mu.Unlock()
+	if result != startPlayback {
+		return
+	}
+
+	// Stay claimed through disconnect. A failed join costs only its own
+	// track, including when more arrivals raced with the connection attempt.
+	for {
+		var player voicePlayer
+		for {
+			track, ok := pb.take()
+			if !ok {
+				break
+			}
+			var err error
+			if player == nil {
+				player, err = join()
+			}
+			if err == nil {
+				err = player.play(track)
+			}
+			if err != nil {
+				log.Printf("playback failed for %s in %s: %v", track, guildID, err)
+				break
+			}
+		}
+		if player != nil {
+			player.disconnect()
+		}
+		if !pb.finish() {
+			return
+		}
+	}
 }
 
 // leaveAckTimeout bounds how long leaveVoice keeps waiting for Discord to
