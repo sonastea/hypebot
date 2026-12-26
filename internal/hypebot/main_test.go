@@ -123,6 +123,9 @@ func TestInitGuildStore(t *testing.T) {
 }
 
 func TestRunAndStop(t *testing.T) {
+	if testing.Short() || os.Getenv("TEST_TOKEN") == "" {
+		t.Skip("live Discord session requires TEST_TOKEN and non-short mode")
+	}
 	withTestCookies(t)
 	restoreEnvConfig(t)
 	t.Setenv("DISABLED_COMMANDS", "")
@@ -130,7 +133,6 @@ func TestRunAndStop(t *testing.T) {
 	token := Token
 	t.Cleanup(func() { Token = token })
 	Token = os.Getenv("TEST_TOKEN")
-	require.NotEmpty(t, Token, "TEST_TOKEN is required for the Discord integration test")
 
 	db := testutils.NewStore(t).DB()
 	hb, err := NewHypeBot(db)
