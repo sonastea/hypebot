@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/sonastea/hypebot/internal/datastore"
+	"github.com/sonastea/hypebot/internal/datastore/themesong"
 )
 
 type User struct {
@@ -51,8 +52,7 @@ func (us *Store) Add(user User) {
 }
 
 func (us *Store) GetThemesong(guild_id string, user_id string) (filePath string, ok bool) {
-	err := us.DB().QueryRow("SELECT Filepath from Themesong Where Themesong.guild_id = ? AND Themesong.user_id = ?;",
-		guild_id, user_id).Scan(&filePath)
+	filePath, err := themesong.Lookup(us.DB(), guild_id, user_id)
 	if err != nil {
 		if !errors.Is(err, sql.ErrNoRows) {
 			log.Println(err)
@@ -60,7 +60,7 @@ func (us *Store) GetThemesong(guild_id string, user_id string) (filePath string,
 		return "", false
 	}
 
-	return filePath, true
+	return filePath, filePath != ""
 }
 
 func (us *Store) GetTotalServed() (uint64, bool) {

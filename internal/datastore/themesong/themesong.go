@@ -2,6 +2,7 @@ package themesong
 
 import (
 	"database/sql"
+	"errors"
 	"log"
 )
 
@@ -21,85 +22,56 @@ var (
 	SONG_UPDATED_FAIL    = "Error updating themesong ⚠️"
 )
 
-func Set(db *sql.DB, file_path string, guild_id string, user_id string) (message string) {
-	stmt, err := db.Prepare("INSERT OR IGNORE INTO Themesong (id, guild_id, user_id, Filepath) VALUES (?, ?, ?, ?);")
-	if err != nil {
-		log.Println(err)
-		return SONG_ADDED_FAIL
-	}
-
-	res, err := stmt.Exec(nil, guild_id, user_id, file_path)
-	if err != nil {
-		log.Println(err)
-		return SONG_ADDED_FAIL
-	}
-
-	rows, err := res.RowsAffected()
-	if err != nil {
-		log.Println(err)
-		return SONG_ADDED_FAIL
-	}
-	defer stmt.Close()
-
-	// Check if themesong was added to the database
-	if rows > 0 {
-		log.Printf("%v for Guild:%v - User:%v \n", SONG_ADDED_SUCCESS, guild_id, user_id)
-		return SONG_ADDED_SUCCESS
-	}
-
-	return SONG_ADDED_FAIL
+type rowQuerier interface {
+	QueryRow(string, ...any) *sql.Row
 }
 
-func Remove(db *sql.DB, guild_id string, user_id string) (message string) {
-	stmt, err := db.Prepare("DELETE FROM Themesong WHERE guild_id = ? AND user_id = ?;")
-	if err != nil {
-		log.Println(err)
-		return SONG_REMOVED_FAIL
-	}
-
-	res, err := stmt.Exec(guild_id, user_id)
-	if err != nil {
-		log.Println(err)
-		return SONG_REMOVED_FAIL
-	}
-	defer stmt.Close()
-
-	rows, err := res.RowsAffected()
-	if err != nil {
-		log.Println(err)
-		return SONG_REMOVED_FAIL
-	}
-
-	// Check if themesong was updated true
-	if rows > 0 {
-		log.Printf("%v for Guild:%v - User:%v \n", SONG_REMOVED_SUCCESS, guild_id, user_id)
-		return SONG_REMOVED_SUCCESS
-	}
-
-	return SONG_REMOVED_FAIL
+// Lookup uses the newest nonempty path in legacy databases with duplicates.
+// A blank row still counts as an existing row for update and removal.
+func Lookup(db rowQuerier, guildID, userID string) (string, error) {
+	var path string
+	err := db.QueryRow(`SELECT COALESCE(Filepath, '') FROM Themesong
+		WHERE guild_id = ? AND user_id = ?
+		ORDER BY Filepath <> '' DESC, id DESC LIMIT 1`, guildID, userID).Scan(&path)
+	return path, err
 }
 
-func Update(db *sql.DB, file_path string, guild_id string, user_id string) (message string) {
-	stmt, err := db.Prepare("UPDATE Themesong SET Filepath = ? WHERE guild_id = ? AND user_id = ?;")
+// Change replaces a song, or clears it if path is empty. The caller may
+// discard the previous file only after the transaction has committed.
+func Change(db *sql.DB, guildID, userID, path string) (previous, message string, err error) {
+	failure := SONG_ADDED_FAIL
+	if path == "" {
+		failure = SONG_REMOVED_FAIL
+	}
+	tx, err := db.Begin()
 	if err != nil {
-		log.Println(err)
+		return "", failure, err
 	}
+	defer tx.Rollback()
 
-	res, err := stmt.Exec(file_path, guild_id, user_id)
+	previous, err = Lookup(tx, guildID, userID)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		if path == "" {
+			return "", "You have not set a themesong with HypeBot.", nil
+		}
+		message = SONG_ADDED_SUCCESS
+		_, err = tx.Exec("INSERT INTO Themesong (guild_id, user_id, Filepath) VALUES (?, ?, ?)", guildID, userID, path)
+	case err != nil:
+		return "", failure, err
+	case path == "":
+		message = SONG_REMOVED_SUCCESS
+		_, err = tx.Exec("DELETE FROM Themesong WHERE guild_id = ? AND user_id = ?", guildID, userID)
+	default:
+		failure, message = SONG_UPDATED_FAIL, SONG_UPDATED_SUCCESS
+		_, err = tx.Exec("UPDATE Themesong SET Filepath = ? WHERE guild_id = ? AND user_id = ?", path, guildID, userID)
+	}
+	if err == nil {
+		err = tx.Commit()
+	}
 	if err != nil {
-		log.Println(err)
+		return "", failure, err
 	}
-	defer stmt.Close()
-
-	rows, err := res.RowsAffected()
-	if err != nil {
-		log.Println(err)
-	}
-
-	if rows > 0 {
-		log.Printf("%v for Guild:%v - User:%v \n", SONG_UPDATED_SUCCESS, guild_id, user_id)
-		return SONG_UPDATED_SUCCESS
-	}
-
-	return SONG_UPDATED_FAIL
+	log.Printf("%v for Guild:%v - User:%v", message, guildID, userID)
+	return previous, message, nil
 }

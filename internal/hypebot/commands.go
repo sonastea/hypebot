@@ -46,16 +46,7 @@ var (
 )
 
 func (hb *HypeBot) clearCommand(s *discordgo.Session, i *discordgo.InteractionCreate) {
-	msg := ""
-	exists := hb.userStore.Find(i.GuildID, i.Member.User.ID)
-
-	if !exists {
-		msg = "You have not set a themesong with HypeBot."
-	} else {
-		msg = hb.removeThemesong(i.GuildID, i.Member.User.ID)
-	}
-
-	editReply(s, i, msg)
+	editReply(s, i, hb.removeThemesong(i.GuildID, i.Member.User.ID))
 }
 
 // editReply replaces the deferred "Processing..." response with msg, falling

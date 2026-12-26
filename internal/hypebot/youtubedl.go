@@ -33,20 +33,31 @@ type VideoMetaData struct {
 	Duration    uint64 `json:"duration"`
 }
 
-func (hb *HypeBot) setThemesong(file_path string, guild_id string, user_id string) string {
-	if filePath, ok := hb.userStore.GetThemesong(guild_id, user_id); ok {
-		// Delete old themesong
-		if err := os.Remove(filePath); err != nil {
-			log.Printf("failed to delete old themesong %s: %v", filePath, err)
-		}
-		return themesong.Update(hb.db, file_path, guild_id, user_id)
+// Each download has a fresh UUID. On failure discard only that new file.
+func (hb *HypeBot) setThemesong(path, guildID, userID string) string {
+	hb.songMu.Lock()
+	previous, message, err := themesong.Change(hb.db, guildID, userID, path)
+	hb.songMu.Unlock()
+	if err != nil {
+		log.Printf("changing themesong: %v", err)
+		removeFile(path)
+	} else if previous != path {
+		removeFile(previous)
 	}
-
-	return themesong.Set(hb.db, file_path, guild_id, user_id)
+	return message
 }
 
-func (hb *HypeBot) removeThemesong(guild_id string, user_id string) string {
-	return themesong.Remove(hb.db, guild_id, user_id)
+func removeFile(path string) {
+	if path == "" {
+		return
+	}
+	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+		log.Printf("failed to delete %s: %v", path, err)
+	}
+}
+
+func (hb *HypeBot) removeThemesong(guildID, userID string) string {
+	return hb.setThemesong("", guildID, userID)
 }
 
 // runPlayer joins channelID and plays pb's queue until it drains, then leaves.

@@ -11,6 +11,7 @@ import (
 	"os/signal"
 	"slices"
 	"strings"
+	"sync"
 	"syscall"
 
 	"github.com/bwmarrin/discordgo"
@@ -32,6 +33,7 @@ var (
 )
 
 type HypeBot struct {
+	songMu           sync.Mutex
 	downloadSem      chan struct{} // Limits concurrent downloads to prevent resource exhaustion
 	disabledCommands map[string]bool
 

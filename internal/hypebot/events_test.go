@@ -75,8 +75,8 @@ func TestVoiceJoinRegistersMembers(t *testing.T) {
 
 func TestVoiceJoinQueuesThemesongs(t *testing.T) {
 	hb := newVoiceTestBot(t)
-	require.Equal(t, themesong.SONG_ADDED_SUCCESS, themesong.Set(hb.db, "user-a.dca", testGuild, "user-a"))
-	require.Equal(t, themesong.SONG_ADDED_SUCCESS, themesong.Set(hb.db, "user-b.dca", testGuild, "user-b"))
+	require.Equal(t, themesong.SONG_ADDED_SUCCESS, hb.setThemesong("user-a.dca", testGuild, "user-a"))
+	require.Equal(t, themesong.SONG_ADDED_SUCCESS, hb.setThemesong("user-b.dca", testGuild, "user-b"))
 
 	hb.listenVoiceStateUpdate(hb.s, voiceEvent(testGuild, "user-a", botChannel, nil))
 	hb.listenVoiceStateUpdate(hb.s, voiceEvent(testGuild, "user-b", otherChannel, nil))
@@ -92,7 +92,7 @@ func TestVoiceJoinQueuesThemesongs(t *testing.T) {
 func TestVoiceJoinFailureLeavesGuildIdle(t *testing.T) {
 	hb := newVoiceTestBot(t)
 	hb.guilds.playback(testGuild).reset()
-	require.Equal(t, themesong.SONG_ADDED_SUCCESS, themesong.Set(hb.db, "user-a.dca", testGuild, "user-a"))
+	require.Equal(t, themesong.SONG_ADDED_SUCCESS, hb.setThemesong("user-a.dca", testGuild, "user-a"))
 
 	for range 2 {
 		hb.listenVoiceStateUpdate(hb.s, voiceEvent(testGuild, "user-a", otherChannel, nil))
@@ -120,7 +120,7 @@ func TestGuildReaddKeepsPlayback(t *testing.T) {
 
 func TestVoiceJoinInUnknownGuild(t *testing.T) {
 	hb := newVoiceTestBot(t)
-	require.Equal(t, themesong.SONG_ADDED_SUCCESS, themesong.Set(hb.db, "user-a.dca", "guild-new", "user-a"))
+	require.Equal(t, themesong.SONG_ADDED_SUCCESS, hb.setThemesong("user-a.dca", "guild-new", "user-a"))
 
 	// The voice event arrives before the bot has registered the guild.
 	assert.NotPanics(t, func() {
@@ -145,7 +145,7 @@ func TestConcurrentVoiceJoins(t *testing.T) {
 	for i := range members {
 		for _, ch := range []string{botChannel, otherChannel} {
 			id := fmt.Sprintf("%s-user-%d", ch, i)
-			require.Equal(t, themesong.SONG_ADDED_SUCCESS, themesong.Set(hb.db, id+".dca", testGuild, id))
+			require.Equal(t, themesong.SONG_ADDED_SUCCESS, hb.setThemesong(id+".dca", testGuild, id))
 		}
 	}
 

@@ -36,7 +36,8 @@ const Schema string = `
     FOREIGN KEY ("Guild_ID") REFERENCES Guild(UID)
     FOREIGN KEY ("User_ID") REFERENCES User(UID)
     );
-    CREATE INDEX IF NOT EXISTS user_membership ON User (guild_id, UID);`
+    CREATE INDEX IF NOT EXISTS user_membership ON User (guild_id, UID);
+    CREATE INDEX IF NOT EXISTS song_owner ON Themesong (guild_id, user_id);`
 
 var (
 	DB *sql.DB
@@ -49,20 +50,22 @@ var (
 // it and its schema if needed, and returns the shared connection.
 func GetDBConn() (*sql.DB, error) {
 	openOnce.Do(func() {
-		db, err := sql.Open("sqlite3", "file:hypebase.db?mode=rwc&journal_mode=WAL")
-		if err != nil {
-			openErr = err
-			return
-		}
-
-		if _, err = db.Exec(Schema); err != nil {
-			db.Close()
-			openErr = fmt.Errorf("setting up schema: %w", err)
-			return
-		}
-
-		DB = db
+		DB, openErr = Open("hypebase.db")
 	})
 
 	return DB, openErr
+}
+
+// Open sets up a database at path. Acquire the SQLite write lock at Begin
+// so overlapping writes can wait before a song lookup starts a read.
+func Open(path string) (*sql.DB, error) {
+	db, err := sql.Open("sqlite3", "file:"+path+"?mode=rwc&journal_mode=WAL&_txlock=immediate")
+	if err != nil {
+		return nil, err
+	}
+	if _, err = db.Exec(Schema); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("setting up schema: %w", err)
+	}
+	return db, nil
 }
