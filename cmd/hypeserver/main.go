@@ -2,6 +2,7 @@ package main
 
 import (
 	"log"
+	"time"
 
 	"github.com/sonastea/hypebot/internal/database"
 	"github.com/sonastea/hypebot/internal/datastore"
@@ -11,11 +12,25 @@ import (
 )
 
 func main() {
-	db, err := database.GetDBConn()
+	db, err := database.OpenReader(database.Path())
 	if err != nil {
 		log.Fatalln(err)
 	}
 
+	defer db.Close()
+	// Compose can start the reader before the bot has created the database.
+	deadline := time.Now().Add(30 * time.Second)
+	for {
+		var ready int
+		err = db.QueryRow("SELECT EXISTS(SELECT 1 FROM DailyGuildStats)").Scan(&ready)
+		if err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			log.Fatalf("waiting for HypeBot migrations: %v", err)
+		}
+		time.Sleep(time.Second)
+	}
 	store, err := datastore.New(db)
 	if err != nil {
 		log.Fatalln(err)

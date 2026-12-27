@@ -31,6 +31,9 @@ go.work
 
 # Database files
 *.db
+*.db-wal
+*.db-shm
+/data/
 
 # Songs folders
 /songs

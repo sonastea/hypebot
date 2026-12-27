@@ -84,6 +84,39 @@ func TestDisablePOTokenFlag(t *testing.T) {
 	assert.False(t, DisablePOToken, "the CLI flag should enable use of the token when false")
 }
 
+func TestDownloadLimit(t *testing.T) {
+	for raw, want := range map[string]int{"": 2, "1": 1, "10": 10, "0": 0, "-1": 0, "11": 0, "abc": 0} {
+		t.Setenv("MAX_CONCURRENT_DOWNLOADS", raw)
+		got, err := downloadLimit()
+		assert.Equal(t, want, got)
+		assert.Equal(t, want == 0, err != nil)
+	}
+}
+
+func TestMembershipSnapshot(t *testing.T) {
+	hb := newVoiceTestBot(t)
+	hb.guilds.add(testGuild)
+	hb.guildStore.Add(testGuild)
+	hb.guildStore.Add("removed-offline")
+	hb.s.State.Guilds = []*discordgo.Guild{{ID: "outage", Unavailable: true}}
+	hb.initGuildStore()
+	for _, id := range []string{testGuild, "removed-offline"} {
+		require.Zero(t, hb.guildStore.Get(id).Active)
+	}
+	require.True(t, hb.guilds.has("outage"))
+	require.False(t, hb.guilds.has(testGuild))
+	_, _, pending := hb.guilds.playback(testGuild).state()
+	require.Empty(t, pending)
+	_, err := hb.db.Exec("UPDATE Guild SET UpdatedAt='2000-01-01'")
+	require.NoError(t, err)
+	hb.initGuildStore()
+	require.Equal(t, "2000-01-01", hb.guildStore.Get("outage").UpdatedAt)
+	hb.s.State.Guilds = []*discordgo.Guild{}
+	hb.initGuildStore()
+	require.NotEqual(t, "2000-01-01", hb.guildStore.Get("outage").UpdatedAt)
+	require.Zero(t, hb.guildStore.Get("outage").Active)
+}
+
 func TestInitGuildStore(t *testing.T) {
 	state := discordgo.NewState()
 	for _, id := range []string{"guild-a", "guild-b"} {

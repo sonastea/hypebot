@@ -41,6 +41,63 @@ Run the image in a container
 6. Docker hypebot container should be running in the background.
    > Name your container with `docker run --env-file .env -d --name <container_name> hypebot`.
 
+## SQLite and Compose upgrades
+
+HypeBot owns schema upgrades. HypeServer opens the database read-only and waits
+up to 30 seconds for initialization. Native binaries use `./hypebase.db` by
+default; `HYPEBASE_PATH` overrides it. Compose shares `./data/` so SQLite's
+WAL and shared-memory files are visible in both containers. For a **new**
+installation, create the directory with `mkdir -m 700 data` before starting
+Compose. Keep it on a local filesystem.
+
+**Existing production installation:** the release workflow performs the move
+and schema upgrades automatically. The host needs Bash, `flock`, Python 3 with
+SQLite for the first import, and Docker Compose with `up --wait`. Leave the
+current containers in place. The SSH job locks the deployment, fast-forwards
+to the release commit and pulls both versioned images before replacing services.
+
+1. On the first upgrade, [deploy.sh](.github/scripts/deploy.sh) verifies the
+   old bot's file mount, stops that writer and copies SQLite to staging.
+   The previous stats reader stays up. The release image runs `--migrate-only`
+   with no network or Discord login. A successful copy is published at
+   `data/hypebase.db` without overwriting an existing file. The old database
+   stays in place. An import failure before publication restarts the previous
+   writer if it was running. Unresolved container-private SQLite journals
+   require recovery before retrying.
+2. Later releases run migrations on the shared directory while the previous
+   services are running. Pending migrations get a consistent SQLite backup
+   (`*.before-v*.db`), then run in one transaction with `PRAGMA user_version`.
+   Append migrations in `internal/database/db.go`; keep them compatible with
+   the previous release. Split destructive changes across releases. Keep
+   separate off-host backups of both the database and songs.
+3. Compose replaces the bot, checks its startup marker after Discord login,
+   then replaces HypeServer and checks both stats endpoints. Expect a short
+   reconnect and HTTP restart; active playback and queues cannot transfer.
+   If rollout fails after publication, inspect the logs and rerun the failed
+   job. Never restart the legacy writer on the stale original or restore a
+   snapshot over newer writes. A failed health check does not roll back data.
+
+Set `MAX_CONCURRENT_DOWNLOADS` in `.env` to an integer from 1 to 10 (default
+2). A slot covers validation, downloading, normalization and encoding.
+
+## Private activity
+
+`GET /stats` retains its public lifetime counts. `GET /admin/stats` is served
+only on **HypeServer's own loopback** at `127.0.0.1:3001`. It has no application
+authentication. Do not proxy it through public Caddy. For Docker, run:
+
+```bash
+ssh hypebot 'docker exec hypeserver wget -qO- http://127.0.0.1:3001/admin/stats'
+```
+
+`servers.installed` follows Discord membership. Active windows count installed
+guilds with successful playback in the preceding 24 hours, 7 days or 30 days.
+`users.recorded` counts historical guild/user pairs; `users.unique` counts
+distinct recorded accounts. Configured counts include only nonempty songs in
+installed guilds. Playback history starts at upgrade, with UTC days. Failures
+count failed joins or tracks; drops count conflicts with another channel.
+See [the monitoring plan](MONITORING.md) for NetBird and OTel.
+
 ## Running in development
 
 Run both apps locally using the published Docker images with bind-mounted data.
@@ -55,7 +112,8 @@ HypeBot:
 ```bash
 docker run -d --name hypebot \
               --mount type=bind,src="$(pwd)"/songs,target=/app/songs \
-              --mount type=bind,src="$(pwd)"/hypebase.db,target=/app/hypebase.db \
+              --mount type=bind,src="$(pwd)"/data,target=/app/data \
+              -e HYPEBASE_PATH=/app/data/hypebase.db \
               --mount type=bind,src="$(pwd)"/cookies.txt,target=/app/cookies.txt \
               sonastea/hypebot:latest hypebot -t=$TOKEN
 ```
@@ -64,8 +122,9 @@ HypeServer:
 
 ```bash
 docker run -d --name hypeserver \
-              -p 3000:3000 \
-              --mount type=bind,src="$(pwd)"/hypebase.db,target=/app/hypebase.db \
+              -p 127.0.0.1:3000:3000 \
+              --mount type=bind,src="$(pwd)"/data,target=/app/data,readonly \
+              -e HYPEBASE_PATH=/app/data/hypebase.db \
               sonastea/hypeserver:latest
 ```
 
@@ -83,7 +142,12 @@ network access or credentials. The images are tagged `hypebot:ci-test` and
 
 ## Releases
 
-Pull requests run only the Go suite. Each push to `master` also builds and
+Pull requests and merge groups run the Go suite and a disposable SQLite
+deployment test. CI builds the migration binary and tests cutover while
+preparing FFmpeg. It caches Ubuntu's FFmpeg and its runtime libraries for
+the exact hosted runner image, then checks encoding even on a cache hit.
+
+Each push to `master` also builds and
 smoke-tests both `linux/amd64` images. Once both pass, a release is created
 automatically from the [Conventional Commits](https://www.conventionalcommits.org/)
 since the last tag:
@@ -94,6 +158,12 @@ since the last tag:
 | `feat:` | minor (`v3.5.0`) |
 | `fix:` or `perf:` | patch (`v3.4.2`) |
 | only `chore:`, `ci:`, `docs:`, `test:`, `refactor:` etc. | no release |
+
+Both Docker builds share a Go compiler cache. CI transfers that cache across
+hosted runners, keyed by the module files and Dockerfiles. Go validates build
+inputs and the cache is partitioned by Alpine compiler and musl versions.
+Base image pulls, Alpine package refreshes and image smoke tests still run.
+The two image pushes run concurrently, as do the two registry promotions.
 
 The release reuses the images that were tested, tags them with the version and
 `latest`, creates the Git tag and GitHub release, then deploys. If a deploy

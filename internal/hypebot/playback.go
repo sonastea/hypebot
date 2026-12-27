@@ -4,17 +4,17 @@ import (
 	"context"
 	"errors"
 	"log"
-	"slices"
 	"sync"
 	"time"
 
 	"github.com/bwmarrin/discordgo"
+	"github.com/sonastea/hypebot/internal/datastore/guild"
 )
 
 // voiceTimeout bounds how long joining or leaving a voice channel may take.
 const voiceTimeout = 10 * time.Second
 
-// enqueueResult tells the caller of playback.enqueue what to do next.
+// enqueueResult tells the caller of playback.enqueueTrack what to do next.
 type enqueueResult int
 
 const (
@@ -28,7 +28,7 @@ const (
 )
 
 // playback is one guild's themesong queue. A guild plays in one voice channel
-// at a time; the goroutine that receives startPlayback from enqueue is the
+// at a time; the goroutine that receives startPlayback from enqueueTrack is the
 // only player until finish reports the queue is empty after disconnecting.
 //
 // All methods are safe for concurrent use. They never block on I/O, so the
@@ -37,11 +37,12 @@ type playback struct {
 	mu        sync.Mutex
 	playing   bool
 	channelID string
-	queue     []string
+	queue     []track
 }
 
-// enqueue requests that song be played in channelID.
-func (p *playback) enqueue(channelID, song string) enqueueResult {
+type track struct{ path, userID string }
+
+func (p *playback) enqueueTrack(channelID string, song track) enqueueResult {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 
@@ -55,18 +56,18 @@ func (p *playback) enqueue(channelID, song string) enqueueResult {
 
 	p.playing = true
 	p.channelID = channelID
-	p.queue = []string{song}
+	p.queue = []track{song}
 	return startPlayback
 }
 
 // take claims the next song before starting any I/O. A guild removal can
 // then discard pending songs without touching the one already in progress.
-func (p *playback) take() (song string, ok bool) {
+func (p *playback) take() (song track, ok bool) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 
 	if len(p.queue) == 0 {
-		return "", false
+		return track{}, false
 	}
 	song, p.queue = p.queue[0], p.queue[1:]
 	return song, true
@@ -93,7 +94,10 @@ func (p *playback) finish() bool {
 func (p *playback) state() (playing bool, channelID string, queue []string) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	return p.playing, p.channelID, slices.Clone(p.queue)
+	for _, song := range p.queue {
+		queue = append(queue, song.path)
+	}
+	return p.playing, p.channelID, queue
 }
 
 // guilds tracks the guilds the bot is a member of and each guild's playback.
@@ -131,9 +135,29 @@ func (g *guilds) remove(guildID string) bool {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 
-	if !g.members[guildID] {
-		return false
+	return g.removeLocked(guildID)
+}
+
+func (g *guilds) reconcile(ids map[string]bool) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	for id := range g.members {
+		if !ids[id] {
+			g.removeLocked(id)
+		}
 	}
+	for id := range g.players {
+		if _, known := g.members[id]; !known && !ids[id] {
+			g.removeLocked(id)
+		}
+	}
+	for id := range ids {
+		g.members[id] = true
+	}
+}
+
+func (g *guilds) removeLocked(guildID string) bool {
+	wasMember := g.members[guildID]
 	// Distinguish a removed guild from one whose first GuildCreate is pending.
 	g.members[guildID] = false
 	if p := g.players[guildID]; p != nil {
@@ -141,7 +165,7 @@ func (g *guilds) remove(guildID string) bool {
 		p.queue = nil
 		p.mu.Unlock()
 	}
-	return true
+	return wasMember
 }
 
 // has reports whether the bot is a member of a guild.
@@ -172,7 +196,7 @@ type voicePlayer interface {
 	disconnect()
 }
 
-func (hb *HypeBot) queueTrack(guildID, channelID, path string, join func() (voicePlayer, error)) {
+func (hb *HypeBot) playOrQueue(guildID, channelID string, song track, join func() (voicePlayer, error)) {
 	g := hb.guilds
 	g.mu.Lock()
 	if member, known := g.members[guildID]; known && !member {
@@ -180,8 +204,11 @@ func (hb *HypeBot) queueTrack(guildID, channelID, path string, join func() (voic
 		return
 	}
 	pb := g.playbackLocked(guildID)
-	result := pb.enqueue(channelID, path)
+	result := pb.enqueueTrack(channelID, song)
 	g.mu.Unlock()
+	if result == busy {
+		hb.record(guildID, song, guild.Dropped)
+	}
 	if result != startPlayback {
 		return
 	}
@@ -200,12 +227,14 @@ func (hb *HypeBot) queueTrack(guildID, channelID, path string, join func() (voic
 				player, err = join()
 			}
 			if err == nil {
-				err = player.play(track)
+				err = player.play(track.path)
 			}
 			if err != nil {
-				log.Printf("playback failed for %s in %s: %v", track, guildID, err)
+				hb.record(guildID, track, guild.Failed)
+				log.Printf("playback failed for %s in %s: %v", track.path, guildID, err)
 				break
 			}
+			hb.record(guildID, track, guild.Played)
 		}
 		if player != nil {
 			player.disconnect()
@@ -213,6 +242,12 @@ func (hb *HypeBot) queueTrack(guildID, channelID, path string, join func() (voic
 		if !pb.finish() {
 			return
 		}
+	}
+}
+
+func (hb *HypeBot) record(id string, song track, outcome guild.Outcome) {
+	if err := hb.guildStore.Record(id, song.userID, outcome, time.Now()); err != nil {
+		log.Printf("recording playback: %v", err)
 	}
 }
 

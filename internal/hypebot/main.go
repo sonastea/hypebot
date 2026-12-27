@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/signal"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -81,9 +82,25 @@ func applyMiddlewares(handler InteractionCreateHandler, middlewares []Middleware
 	return handler
 }
 
+func downloadLimit() (int, error) {
+	raw := os.Getenv("MAX_CONCURRENT_DOWNLOADS")
+	if raw == "" {
+		return 2, nil
+	}
+	n, err := strconv.Atoi(raw)
+	if err != nil || n < 1 || n > 10 {
+		return 0, errors.New("MAX_CONCURRENT_DOWNLOADS must be between 1 and 10")
+	}
+	return n, nil
+}
+
 func NewHypeBot(db *sql.DB) (hb *HypeBot, err error) {
 	flag.Parse()
 	setupEnv()
+	limit, err := downloadLimit()
+	if err != nil {
+		return nil, err
+	}
 
 	// Create discordgo session using a bot token
 	dg, err := discordgo.New("Bot " + Token)
@@ -97,7 +114,7 @@ func NewHypeBot(db *sql.DB) (hb *HypeBot, err error) {
 	}
 
 	return &HypeBot{
-		downloadSem:      make(chan struct{}, 10), // Max 10 concurrent downloads
+		downloadSem:      make(chan struct{}, limit),
 		disabledCommands: make(map[string]bool, len(commands)),
 		s:                dg,
 		db:               db,
@@ -194,7 +211,9 @@ func (hb *HypeBot) handleInteraction(s *discordgo.Session, i *discordgo.Interact
 
 func (hb *HypeBot) handleCommands() {
 	hb.disableCommands()
-	hb.s.AddHandler(hb.handleInteraction)
+	hb.s.AddHandler(func(s *discordgo.Session, e *discordgo.InteractionCreate) {
+		go hb.handleInteraction(s, e)
+	})
 
 	for i, v := range commands {
 		if hb.disabledCommands[v.Name] {
@@ -213,15 +232,15 @@ func (hb *HypeBot) initGuildStore() {
 	// The gateway updates State concurrently; copy the IDs under its lock and
 	// do the database work after releasing it.
 	hb.s.State.RLock()
-	ids := make([]string, 0, len(hb.s.State.Guilds))
+	ids := make(map[string]bool, len(hb.s.State.Guilds))
 	for _, g := range hb.s.State.Guilds {
-		ids = append(ids, g.ID)
+		ids[g.ID] = true
 	}
 	hb.s.State.RUnlock()
 
-	for _, id := range ids {
-		hb.guildStore.Add(id)
-		hb.guilds.add(id)
+	hb.guilds.reconcile(ids)
+	if err := hb.guildStore.Reconcile(ids); err != nil {
+		log.Printf("reconciling guild membership: %v", err)
 	}
 }
 
@@ -238,6 +257,18 @@ func (hb *HypeBot) Run() chan os.Signal {
 	hb.s.StateEnabled = true
 	hb.s.LogLevel = discordgo.LogInformational
 	hb.s.Identify.Intents = discordgo.MakeIntent(discordgo.IntentsGuilds | discordgo.IntentsGuildVoiceStates)
+	// Apply membership events in gateway order; voice and command work runs separately.
+	hb.s.SyncEvents = true
+	hb.s.AddHandler(func(s *discordgo.Session, e *discordgo.Ready) {
+		if e.Guilds != nil && s.ShardCount <= 1 {
+			hb.initGuildStore()
+		}
+	})
+	hb.s.AddHandler(hb.listenOnJoinServer)
+	hb.s.AddHandler(hb.listenOnLeaveServer)
+	hb.s.AddHandler(func(s *discordgo.Session, e *discordgo.VoiceStateUpdate) {
+		go hb.listenVoiceStateUpdate(s, e)
+	})
 
 	// Create websocket connection to discord with the discord session
 	err := hb.s.Open()
@@ -246,13 +277,8 @@ func (hb *HypeBot) Run() chan os.Signal {
 		return nil
 	}
 
-	hb.s.AddHandler(hb.listenOnJoinServer)
-	hb.s.AddHandler(hb.listenOnLeaveServer)
-	hb.initGuildStore()
 	hb.handleCommands()
 	hb.setCustomStatus()
-
-	hb.s.AddHandler(hb.listenVoiceStateUpdate)
 
 	log.Printf("%v #%v is now running. Press CTRL-C to exit.\n", hb.s.State.User.Username, hb.s.State.User.Discriminator)
 

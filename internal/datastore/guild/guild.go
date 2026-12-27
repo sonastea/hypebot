@@ -34,12 +34,52 @@ func NewGuildStore(store datastore.BaseStore) *Store {
 	return &Store{BaseStore: store}
 }
 
+const activate = `INSERT INTO Guild (UID) VALUES (?)
+		ON CONFLICT(UID) DO UPDATE SET active = 1, UpdatedAt = CURRENT_TIMESTAMP WHERE active = 0`
+
 func (gs *Store) Add(guild_id string) {
-	_, err := gs.DB().Exec(`INSERT INTO Guild (UID) VALUES (?)
-		ON CONFLICT(UID) DO UPDATE SET active = 1 WHERE active = 0`, guild_id)
+	_, err := gs.DB().Exec(activate, guild_id)
 	if err != nil {
 		log.Println(err)
 	}
+}
+
+// Reconcile consumes the complete single-shard READY snapshot, including outages.
+func (gs *Store) Reconcile(ids map[string]bool) error {
+	tx, err := gs.DB().Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	rows, err := tx.Query("SELECT UID FROM Guild WHERE Active = 1")
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	var missing []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return err
+		}
+		if !ids[id] {
+			missing = append(missing, id)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for _, id := range missing {
+		if _, err := tx.Exec(deactivate, id); err != nil {
+			return err
+		}
+	}
+	for id := range ids {
+		if _, err := tx.Exec(activate, id); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 func (gs *Store) Find(guild_id string) (bool, error) {
@@ -61,8 +101,10 @@ func (gs *Store) Get(guild_id string) *Guild {
 	return g
 }
 
+const deactivate = `UPDATE Guild SET Active = 0, UpdatedAt = CURRENT_TIMESTAMP WHERE UID = ? AND Active = 1`
+
 func (gs *Store) Remove(guild_id string) {
-	_, err := gs.DB().Exec("UPDATE Guild SET active = 0 WHERE Guild.UID = ?;", guild_id)
+	_, err := gs.DB().Exec(deactivate, guild_id)
 	if err != nil {
 		log.Println(err)
 	}

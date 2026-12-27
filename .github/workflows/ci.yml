@@ -9,13 +9,11 @@ on:
     branches: ['master']
   pull_request:
     types: [opened, synchronize, reopened]
+  merge_group:
   workflow_dispatch:
 
 permissions:
   contents: read
-
-env:
-  TEST_TOKEN: ${{ secrets.TEST_TOKEN }}
 
 jobs:
   tests:
@@ -29,26 +27,57 @@ jobs:
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: '1.27.x'
+          cache-dependency-path: |
+            go.mod
+            go.sum
 
-      - name: Install ffmpeg
+      - name: Identify Ubuntu runner image
+        run: echo "version=${ImageVersion:?}" >> "$GITHUB_OUTPUT"
+        id: ubuntu
+
+      - name: Restore FFmpeg for this runner image
+        id: ffmpeg
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: ${{ runner.temp }}/ffmpeg
+          key: ffmpeg-ubuntu24-amd64-${{ steps.ubuntu.outputs.version }}-${{ hashFiles('.github/scripts/cache-ffmpeg.sh') }}
+
+      - name: Prepare FFmpeg and test database cutover in parallel
         shell: bash
+        env:
+          CACHE_HIT: ${{ steps.ffmpeg.outputs.cache-hit }}
         run: |
-          # Keep the runner's Ubuntu suites and signing key, but bypass cloud
-          # mirror stalls and unrelated third-party sources for this install.
-          sources="$RUNNER_TEMP/ffmpeg.sources"
-          sed -E 's#^URIs:.*#URIs: https://archive.ubuntu.com/ubuntu/#' \
-            /etc/apt/sources.list.d/ubuntu.sources > "$sources"
-          apt_sources=(-o "Dir::Etc::sourcelist=$sources" -o Dir::Etc::sourceparts=-)
-          sudo apt-get "${apt_sources[@]}" -o APT::Get::List-Cleanup=false update --error-on=any
-          sudo apt-get "${apt_sources[@]}" install -y --no-install-recommends ffmpeg
+          # Warm the CGO and Go caches while apt works. Wait for both paths:
+          # a failed background build must fail this check.
+          (
+            set -e
+            go build -mod=readonly -o "$RUNNER_TEMP/hypebot" ./cmd/hypebot
+            bash .github/scripts/test-deploy.sh "$RUNNER_TEMP/hypebot"
+          ) &
+          cutover=$!
+          if [[ $CACHE_HIT != true ]]; then
+            # Keep Ubuntu's signed suites and bypass cloud mirror stalls.
+            sources="$RUNNER_TEMP/ffmpeg.sources"
+            sed -E 's#^URIs:.*#URIs: https://archive.ubuntu.com/ubuntu/#' \
+              /etc/apt/sources.list.d/ubuntu.sources > "$sources"
+            apt_sources=(-o "Dir::Etc::sourcelist=$sources" -o Dir::Etc::sourceparts=- -o Acquire::Languages=none)
+            sudo apt-get "${apt_sources[@]}" -o APT::Get::List-Cleanup=false update --error-on=any
+            sudo apt-get "${apt_sources[@]}" install -y --no-install-recommends ffmpeg
+            bash .github/scripts/cache-ffmpeg.sh "$RUNNER_TEMP/ffmpeg"
+          fi
+          "$RUNNER_TEMP/ffmpeg/bin/ffmpeg" -v error -f lavfi -i sine=duration=0.1 -af loudnorm -c:a libopus -f opus - >/dev/null
+          echo "$RUNNER_TEMP/ffmpeg/bin" >> "$GITHUB_PATH"
+          wait "$cutover"
 
       - name: Run Go tests
+        env:
+          TEST_TOKEN: ${{ secrets.TEST_TOKEN }}
         run: make test-go
 
   # Runs alongside the tests on master. Images are pushed only under their
   # commit SHA; the release job promotes them once the tests have also passed.
   images:
-    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/master'
+    if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/master'
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -65,19 +94,41 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
+      - name: Restore Alpine Go compiler cache
+        id: compiler
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: ${{ runner.temp }}/compiler/go.tar
+          key: alpine-amd64-${{ hashFiles('docker/*/Dockerfile', '.github/scripts/compiler-cache.Dockerfile', 'go.mod', 'go.sum') }}
+
+      - name: Seed shared BuildKit cache
+        if: steps.compiler.outputs.cache-hit == 'true'
+        run: |
+          docker buildx build --build-arg CACHE_RUN="$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" --target restore --output type=cacheonly \
+            -f .github/scripts/compiler-cache.Dockerfile "$RUNNER_TEMP/compiler"
+
       - name: Build and smoke-test linux/amd64 images
         run: >-
           make -j2 test-images BUILDX_FLAGS='--platform=linux/amd64
           --label=org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
           --label=org.opencontainers.image.revision=${{ github.sha }}'
 
-      - name: Push tested images by commit
+      - name: Push tested images by commit and export new compiler cache
+        env:
+          CACHE_HIT: ${{ steps.compiler.outputs.cache-hit }}
         run: |
+          jobs=()
           for app in hypebot hypeserver; do
             image="ghcr.io/sonastea/$app:sha-$GITHUB_SHA"
             docker tag "$app:ci-test" "$image"
-            docker push "$image"
+            docker push "$image" &
+            jobs+=("$!")
           done
+          if [[ $CACHE_HIT != true ]]; then
+            docker buildx build --build-arg CACHE_RUN="$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" --target save --output "type=local,dest=$RUNNER_TEMP/compiler" \
+              -f .github/scripts/compiler-cache.Dockerfile .
+          fi
+          for pid in "${jobs[@]}"; do wait "$pid"; done
 
   release:
     needs: [tests, images]
@@ -91,6 +142,7 @@ jobs:
       packages: write
     outputs:
       deploy: ${{ steps.version.outputs.release == 'true' && steps.version.outputs.latest == 'true' }}
+      version: ${{ steps.version.outputs.version }}
 
     steps:
       - name: Checkout repository
@@ -100,6 +152,7 @@ jobs:
 
       - name: Determine version
         id: version
+        shell: bash
         run: .github/scripts/release-version.sh | tee -a "$GITHUB_OUTPUT"
 
       - name: Login to GitHub Container Registry
@@ -117,17 +170,25 @@ jobs:
           LATEST: ${{ steps.version.outputs.latest }}
         run: |
           # Copy the tested manifest as-is so every tag has the same digest.
-          promote() { docker buildx imagetools create --prefer-index=false --tag "$2" "$1"; }
-          for app in hypebot hypeserver; do
-            image="ghcr.io/sonastea/$app"
-            # Never repoint a published version; a rerun only finishes the release.
-            if ! docker buildx imagetools inspect "$image:$VERSION" > /dev/null 2>&1; then
-              promote "$image:sha-$GITHUB_SHA" "$image:$VERSION"
+          promote() {
+            local image="ghcr.io/sonastea/$1"
+            local tags=(--tag "$image:$VERSION")
+            if docker buildx imagetools inspect "$image:$VERSION" > /dev/null 2>&1; then
+              # Never repoint a published version; only finish latest on rerun.
+              if [[ $LATEST == true ]]; then
+                docker buildx imagetools create --prefer-index=false --tag "$image:latest" "$image:$VERSION"
+              fi
+              return
             fi
             if [[ $LATEST == true ]]; then
-              promote "$image:$VERSION" "$image:latest"
+              tags+=(--tag "$image:latest")
             fi
-          done
+            docker buildx imagetools create --prefer-index=false "${tags[@]}" "$image:sha-$GITHUB_SHA"
+          }
+          promote hypebot &
+          bot=$!
+          promote hypeserver
+          wait "$bot"
 
       - name: Create tag and GitHub release
         if: steps.version.outputs.release == 'true'
@@ -140,50 +201,32 @@ jobs:
             gh release create "$VERSION" --target "$GITHUB_SHA" --generate-notes --latest="$LATEST"
           fi
 
-  deploy-hypebot:
+  deploy:
     needs: release
     if: needs.release.outputs.deploy == 'true'
     runs-on: ubuntu-24.04
     steps:
-      - name: Deploy and run docker container
+      - name: Upgrade SQLite and roll out both release images
         uses: appleboy/ssh-action@0ff4204d59e8e51228ff73bce53f80d53301dee2 # v1.2.5
         env:
-          TOKEN: ${{ secrets.DISCORD_BOT_TOKEN }}
-          POToken: ${{ secrets.POToken }}
           DISABLED_COMMANDS: ${{ secrets.DISABLED_COMMANDS }}
-          CUSTOM_STATUS: ${{ secrets.CUSTOM_STATUS }}
+          HYPE_RELEASE: ${{ needs.release.outputs.version }}
+          RELEASE_SHA: ${{ github.sha }}
         with:
           host: ${{ secrets.VPS_HOST }}
           username: ${{ secrets.VPS_USERNAME }}
           key: ${{ secrets.VPS_PRIVATE_KEY }}
+          envs: HYPE_RELEASE,RELEASE_SHA,DISABLED_COMMANDS
           script: |
-            cd $(pwd)/hypebot
-            git restore .
-            git pull
-
-            if [ ! -z "${{ secrets.DISABLED_COMMANDS }}" ]; then
-              if grep -q "DISABLED_COMMANDS" .env; then
-                sed -i "s/^DISABLED_COMMANDS=.*/DISABLED_COMMANDS=${{ secrets.DISABLED_COMMANDS }}/" .env
-              else
-                echo "DISABLED_COMMANDS=${{ secrets.DISABLED_COMMANDS }}" >> .env
-              fi
+            set -e
+            cd "$HOME/hypebot"
+            exec 9>"$HOME/.hypebot-deploy.lock"
+            flock -w 300 9
+            git fetch origin master
+            if git merge-base --is-ancestor "$RELEASE_SHA" HEAD && [ "$(git rev-parse HEAD)" != "$RELEASE_SHA" ]; then
+              echo "Skipping superseded release"
+              exit 0
             fi
-
-            docker compose up -d --no-deps --force-recreate --pull always hypebot
-
-  deploy-hypeserver:
-    needs: release
-    if: needs.release.outputs.deploy == 'true'
-    runs-on: ubuntu-24.04
-    steps:
-      - name: Deploy and run docker container
-        uses: appleboy/ssh-action@0ff4204d59e8e51228ff73bce53f80d53301dee2 # v1.2.5
-        with:
-          host: ${{ secrets.VPS_HOST }}
-          username: ${{ secrets.VPS_USERNAME }}
-          key: ${{ secrets.VPS_PRIVATE_KEY }}
-          script: |
-            cd $(pwd)/hypebot
-            git restore .
-            git pull
-            docker compose up -d --no-deps --force-recreate --pull always hypeserver
+            git merge --ff-only "$RELEASE_SHA"
+            test "$(git rev-parse HEAD)" = "$RELEASE_SHA"
+            bash .github/scripts/deploy.sh

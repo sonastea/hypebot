@@ -2,7 +2,7 @@
 
 FROM golang:1.27-alpine3.23 AS build-deps
 
-RUN apk add --no-cache build-base bash
+RUN apk add --no-cache build-base
 
 FROM build-deps AS builder
 
@@ -10,15 +10,14 @@ ENV PATH="${PATH}:/app/"
 
 WORKDIR /app
 
-COPY go.mod .
-COPY go.sum .
-RUN go mod download
-
+COPY go.mod go.sum ./
 COPY cmd ./cmd
 COPY internal ./internal
 
 # Let parallel image builds reuse compilation of shared CGO dependencies.
-RUN --mount=type=cache,target=/root/.cache/go-build,sharing=locked \
+RUN --mount=type=cache,target=/go/pkg/mod \
+    --mount=type=cache,id=hypebot-go,target=/root/.cache/go-build,sharing=locked \
+    GOCACHE=/root/.cache/go-build/$(apk list --installed musl-dev gcc | sha256sum | cut -c1-16) \
     go build -mod=readonly ./cmd/hypeserver/
 
 FROM alpine:3.23
@@ -29,4 +28,4 @@ COPY --from=builder /app/hypeserver /app/hypeserver
 
 WORKDIR /app
 
-CMD ["sh", "-c", "./hypeserver"]
+CMD ["./hypeserver"]

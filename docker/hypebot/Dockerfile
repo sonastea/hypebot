@@ -2,7 +2,7 @@
 
 FROM golang:1.27-alpine3.23 AS build-deps
 
-RUN apk add --no-cache build-base bash unzip
+RUN apk add --no-cache build-base
 
 FROM build-deps AS builder
 
@@ -14,18 +14,15 @@ ENV PROXY_URL=$PROXY_URL
 
 WORKDIR /app
 
-ADD https://github.com/yt-dlp/yt-dlp/releases/download/2026.07.04/yt-dlp /app/yt-dlp
-
-COPY go.mod .
-COPY go.sum .
-RUN go mod download
-
+COPY go.mod go.sum ./
 COPY cmd ./cmd
 COPY internal ./internal
 
-# Let parallel image builds reuse compilation of shared CGO dependencies.
-RUN --mount=type=cache,target=/root/.cache/go-build,sharing=locked \
-    go build -mod=readonly ./cmd/hypebot/ && chmod +x /app/yt-dlp
+# Go fetches only the production dependency graph, excluding development tools.
+RUN --mount=type=cache,target=/go/pkg/mod \
+    --mount=type=cache,id=hypebot-go,target=/root/.cache/go-build,sharing=locked \
+    GOCACHE=/root/.cache/go-build/$(apk list --installed musl-dev gcc | sha256sum | cut -c1-16) \
+    go build -mod=readonly ./cmd/hypebot/
 
 FROM alpine:3.23 AS runtime-deps
 
@@ -40,10 +37,10 @@ ENV POToken=$POToken
 ENV PROXY_URL=$PROXY_URL
 
 COPY --from=builder /app/hypebot /app/hypebot
-COPY --from=builder /app/yt-dlp /app/yt-dlp
+ADD --chmod=0755 https://github.com/yt-dlp/yt-dlp/releases/download/2026.07.04/yt-dlp /app/yt-dlp
 
 RUN mkdir -p /app/songs/
 
 WORKDIR /app
 
-CMD ["sh", "-c", "./hypebot --t=$TOKEN"]
+CMD ["sh", "-c", "exec ./hypebot --t=\"$TOKEN\""]

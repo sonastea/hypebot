@@ -26,6 +26,7 @@ func TestRunAndStop(t *testing.T) {
 	t.Cleanup(func() { assert.NoError(t, hs.server.Close()) })
 
 	hs.server.Addr = "127.0.0.1:0"
+	hs.admin.Addr = "127.0.0.1:0"
 	listening := make(chan string, 1)
 	hs.server.BaseContext = func(listener net.Listener) context.Context {
 		listening <- listener.Addr().String()
@@ -81,6 +82,31 @@ func TestRunAndStop(t *testing.T) {
 		conn.Close()
 	}
 	require.Error(t, err, "server should no longer accept connections after Stop")
+}
+
+func TestPrivateActivity(t *testing.T) {
+	store := testutils.NewStore(t)
+	gs := guild.NewGuildStore(store)
+	hs, err := NewHypeServer(gs, user.NewUserStore(store))
+	require.NoError(t, err)
+	require.Equal(t, "127.0.0.1:3001", hs.admin.Addr)
+	for _, id := range []string{"a", "b", "c"} {
+		gs.Add(id)
+	}
+	require.NoError(t, gs.Record("a", "u", guild.Played, time.Now().Add(-48*time.Hour)))
+	require.NoError(t, gs.Record("b", "u", guild.Played, time.Now().Add(-10*24*time.Hour)))
+	require.NoError(t, gs.Record("c", "u", guild.Played, time.Now().Add(-36*time.Hour)))
+	gs.Remove("c")
+	req := httptest.NewRequest("GET", "/admin/stats", nil)
+	public := httptest.NewRecorder()
+	hs.server.Handler.ServeHTTP(public, req)
+	require.Equal(t, 404, public.Code)
+	private := httptest.NewRecorder()
+	hs.admin.Handler.ServeHTTP(private, req)
+	require.Equal(t, 200, private.Code)
+	require.Empty(t, private.Header().Get("Access-Control-Allow-Origin"))
+	require.JSONEq(t, `{"servers":{"total":3,"installed":2,"removed":1,"configured":0,"active_24h":0,"active_7d":1,"active_30d":2},
+		"users":{"recorded":0,"unique":0,"configured":0},"songs":{"configured":0,"plays_today":0,"plays_total":3,"failures_total":0,"dropped_total":0}}`, private.Body.String())
 }
 
 func TestStats(t *testing.T) {

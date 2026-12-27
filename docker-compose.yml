@@ -1,7 +1,7 @@
 services:
   hypebot:
     container_name: hypebot
-    image: "ghcr.io/sonastea/hypebot:latest"
+    image: "ghcr.io/sonastea/hypebot:${HYPE_RELEASE:-latest}"
     env_file: .env
     build:
       context: .
@@ -21,14 +21,28 @@ services:
       - PROXY_URL
       - DISABLED_COMMANDS
       - CUSTOM_STATUS
+      - HYPEBASE_PATH=/app/data/hypebase.db
+      - MAX_CONCURRENT_DOWNLOADS=${MAX_CONCURRENT_DOWNLOADS:-2}
+      - HYPEBOT_HEALTHCHECK=1
+    healthcheck:
+      test: ["CMD", "test", "-f", "/tmp/hypebot-ready"]
+      start_period: 10s
+      start_interval: 1s
+      interval: 5s
+      timeout: 3s
+      retries: 12
     volumes:
       - "./songs:/app/songs"
-      - "./hypebase.db:/app/hypebase.db"
+      - type: bind
+        source: ./data
+        target: /app/data
+        bind:
+          create_host_path: false
       - "./cookies.txt:/app/cookies.txt"
 
   hypeserver:
     container_name: hypeserver
-    image: "ghcr.io/sonastea/hypeserver:latest"
+    image: "ghcr.io/sonastea/hypeserver:${HYPE_RELEASE:-latest}"
     build:
       context: .
       dockerfile: ./docker/hypeserver/Dockerfile
@@ -39,11 +53,25 @@ services:
     restart: unless-stopped
     networks: ["caddy_default"]
     ports:
-      - "3000:3000"
+      - "127.0.0.1:3000:3000"
+    environment:
+      HYPEBASE_PATH: /app/data/hypebase.db
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO /dev/null http://127.0.0.1:3000/stats && wget -qO /dev/null http://127.0.0.1:3001/admin/stats"]
+      start_period: 10s
+      start_interval: 1s
+      interval: 10s
+      timeout: 5s
+      retries: 6
     depends_on:
       - hypebot
     volumes:
-      - "./hypebase.db:/app/hypebase.db:ro"
+      - type: bind
+        source: ./data
+        target: /app/data
+        read_only: true
+        bind:
+          create_host_path: false
 
 networks:
   caddy_default:

@@ -3,6 +3,7 @@ package hypebot
 import (
 	"bytes"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -28,6 +29,47 @@ func dcaFrames(t *testing.T, frames ...[]byte) *bytes.Buffer {
 	return &buf
 }
 
+func (p *playback) enqueue(channel, path string) enqueueResult {
+	return p.enqueueTrack(channel, track{path: path})
+}
+
+func (hb *HypeBot) queueTrack(id, channel, path string, join func() (voicePlayer, error)) {
+	hb.playOrQueue(id, channel, track{path: path}, join)
+}
+
+func TestPlaybackAccounting(t *testing.T) {
+	hb := testBot(t)
+	hb.guildStore.Add("g")
+	for _, id := range []string{"a", "b", "c"} {
+		hb.userStore.Add(user.User{Guild_ID: "g", UID: id})
+	}
+	var join func() (voicePlayer, error)
+	join = func() (voicePlayer, error) {
+		return fakePlayer{onDisconnect: func() {}, onPlay: func(path string) error {
+			if path == "a" {
+				hb.playOrQueue("g", "vc", track{"b", "b"}, join)
+				hb.playOrQueue("g", "vc", track{"c", "c"}, join)
+				hb.playOrQueue("g", "other", track{"a", "a"}, join)
+			}
+			if path == "c" {
+				return errors.New("failed")
+			}
+			return nil
+		}}, nil
+	}
+	hb.playOrQueue("g", "vc", track{"a", "a"}, join)
+	a, err := hb.guildStore.Activity(t.Context())
+	require.NoError(t, err)
+	require.Equal(t, 2, a.Songs.Total)
+	require.Equal(t, 1, a.Songs.Dropped)
+	require.Equal(t, 1, a.Songs.Failures)
+	for id, want := range map[string]int{"a": 1, "b": 1, "c": 0} {
+		var count int
+		require.NoError(t, hb.db.QueryRow("SELECT PlayCount FROM User WHERE UID=?", id).Scan(&count))
+		require.Equal(t, want, count)
+	}
+}
+
 func TestPlaybackQueue(t *testing.T) {
 	var pb playback
 
@@ -37,11 +79,11 @@ func TestPlaybackQueue(t *testing.T) {
 
 	track, ok := pb.take()
 	require.True(t, ok)
-	assert.Equal(t, "first.dca", track)
+	assert.Equal(t, "first.dca", track.path)
 
 	track, ok = pb.take()
 	require.True(t, ok, "more tracks remain")
-	assert.Equal(t, "second.dca", track)
+	assert.Equal(t, "second.dca", track.path)
 
 	_, ok = pb.take()
 	assert.False(t, ok)
@@ -57,7 +99,7 @@ func TestPlaybackQueue(t *testing.T) {
 
 	track, ok = pb.take()
 	require.True(t, ok)
-	require.Equal(t, "late.dca", track)
+	require.Equal(t, "late.dca", track.path)
 	require.False(t, pb.finish(), "nothing left: the guild becomes idle")
 	playing, channel, queue = pb.state()
 	assert.False(t, playing)

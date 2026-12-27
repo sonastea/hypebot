@@ -18,19 +18,36 @@ import (
 )
 
 type HypeServer struct {
-	server  *http.Server
-	servers uint64
-	users   uint64
+	server *http.Server
+	admin  *http.Server
 }
 
 func NewHypeServer(gs *guild.Store, us *user.Store) (*HypeServer, error) {
 	mux := http.NewServeMux()
 	mux.Handle("/stats", stats(gs, us))
+	private := http.NewServeMux()
+	private.HandleFunc("GET /admin/stats", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		a, err := gs.Activity(r.Context())
+		if err != nil {
+			log.Printf("reading activity: %v", err)
+			http.Error(w, "Statistics unavailable", http.StatusServiceUnavailable)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(a)
+	})
 
 	s := &HypeServer{
 		server: &http.Server{
-			Addr:    ":3000",
-			Handler: mux,
+			Addr:              ":3000",
+			Handler:           mux,
+			ReadHeaderTimeout: 5 * time.Second,
+		},
+		admin: &http.Server{
+			Addr:              "127.0.0.1:3001",
+			Handler:           private,
+			ReadHeaderTimeout: 5 * time.Second,
 		},
 	}
 
@@ -42,11 +59,13 @@ const shutdownTimeout = 5 * time.Second
 
 func (hs *HypeServer) Run() chan os.Signal {
 	log.Println("HypeServer listening on port 3000")
-	go func() {
-		if err := hs.server.ListenAndServe(); !errors.Is(err, http.ErrServerClosed) {
-			log.Fatalf("HTTP server: %s", err)
-		}
-	}()
+	for _, srv := range []*http.Server{hs.server, hs.admin} {
+		go func() {
+			if err := srv.ListenAndServe(); !errors.Is(err, http.ErrServerClosed) {
+				log.Fatalf("HTTP server %s: %s", srv.Addr, err)
+			}
+		}()
+	}
 
 	cleanup := make(chan os.Signal, 1)
 	signal.Notify(cleanup, os.Interrupt, syscall.SIGTERM)
@@ -59,7 +78,7 @@ func (hs *HypeServer) Stop(sig chan os.Signal) error {
 	ctx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
 	defer cancel()
 
-	if err := hs.server.Shutdown(ctx); err != nil {
+	if err := errors.Join(hs.server.Shutdown(ctx), hs.admin.Shutdown(ctx)); err != nil {
 		return fmt.Errorf("shutdown error: %w", err)
 	}
 

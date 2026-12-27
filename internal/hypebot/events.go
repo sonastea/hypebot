@@ -18,7 +18,7 @@ func (hb *HypeBot) listenVoiceStateUpdate(s *discordgo.Session, e *discordgo.Voi
 		hb.userStore.Add(user.User{Guild_ID: e.GuildID, UID: e.UserID})
 	}
 	if path, ok := hb.userStore.GetThemesong(e.GuildID, e.UserID); ok {
-		hb.queueTrack(e.GuildID, e.ChannelID, path, func() (voicePlayer, error) {
+		hb.playOrQueue(e.GuildID, e.ChannelID, track{path: path, userID: e.UserID}, func() (voicePlayer, error) {
 			return hb.joinVoice(e.GuildID, e.ChannelID)
 		})
 	}

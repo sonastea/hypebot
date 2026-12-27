@@ -88,7 +88,7 @@ func (p discordPlayer) disconnect() {
 }
 
 func (hb *HypeBot) downloadVideo(url, start_time, duration string) (file_path string, err error) {
-	// Acquire semaphore slot (blocks if 10 downloads already in progress)
+	// Hold one slot through validation, download and encoding.
 	hb.downloadSem <- struct{}{}
 	defer func() { <-hb.downloadSem }()
 

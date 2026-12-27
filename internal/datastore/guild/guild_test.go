@@ -2,11 +2,39 @@ package guild
 
 import (
 	"testing"
+	"time"
 
 	"github.com/sonastea/hypebot/internal/testutils"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+func TestActivityRollbackAndConfiguredCounts(t *testing.T) {
+	gs := NewGuildStore(testutils.NewStore(t))
+	gs.Add("a")
+	gs.Add("b")
+	_, err := gs.DB().Exec(`
+		INSERT INTO User(guild_id,UID) VALUES ('a','u'),('a','u'),('b','u');
+		INSERT INTO Themesong(guild_id,user_id,Filepath) VALUES
+			('a','u','one'),('a','u','two'),('b','u','three'),('b','v','');
+		CREATE TRIGGER reject_count BEFORE UPDATE OF PlayCount ON User
+		BEGIN SELECT RAISE(ABORT,'err'); END;`)
+	require.NoError(t, err)
+	require.Error(t, gs.Record("a", "u", Played, time.Now()))
+	a, err := gs.Activity(t.Context())
+	require.NoError(t, err)
+	require.Zero(t, a.Songs.Total)
+	require.Zero(t, a.Servers.Month)
+	require.Equal(t, 2, a.Songs.Configured)
+	require.Equal(t, 2, a.Users.Recorded)
+	require.Equal(t, 1, a.Users.Unique)
+	require.Equal(t, 1, a.Users.Configured)
+	gs.Remove("a")
+	a, err = gs.Activity(t.Context())
+	require.NoError(t, err)
+	require.Equal(t, 1, a.Songs.Configured)
+	require.Equal(t, 1, a.Servers.Configured)
+}
 
 func TestGuildMembership(t *testing.T) {
 	gs := NewGuildStore(testutils.NewStore(t))
