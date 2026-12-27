@@ -17,7 +17,7 @@ type fakePlayer struct {
 }
 
 func (p fakePlayer) play(path string) error { return p.onPlay(path) }
-func (p fakePlayer) disconnect()            { p.onDisconnect() }
+func (p fakePlayer) disconnect() error      { p.onDisconnect(); return nil }
 
 // Inject arrivals while the worker is joining, playing and disconnecting.
 // Every accepted track gets one attempt in order, even after a failure.

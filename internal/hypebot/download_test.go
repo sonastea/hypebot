@@ -179,8 +179,11 @@ func TestDownloadVideoCreatesPlayableSong(t *testing.T) {
 	t.Setenv("FAKE_YTDLP_AUDIO", "1")
 	t.Setenv("FAKE_YTDLP_JSON", `{"id":"abc","title":"Test tone","duration":120}`)
 
-	path, err := newDownloadBot().downloadVideo(testVideoURL, "0", "1")
+	hb := newDownloadBot()
+	scrape := instrument(t, hb)
+	path, err := hb.downloadVideo(testVideoURL, "0", "1")
 	require.NoError(t, err)
+	require.Contains(t, scrape(), `hypebot_downloads_total{result="ok"} 1`)
 	assert.Regexp(t, `^\./songs/[0-9a-f-]{36}\.dca$`, path)
 
 	entries, err := os.ReadDir("songs")

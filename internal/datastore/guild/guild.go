@@ -17,10 +17,10 @@ type Guild struct {
 }
 
 type GuildStore interface {
-	Add(guild_id string)
+	Add(guild_id string) error
 	Find(guild_id string) (bool, error)
 	Get(guild_id string) *Guild
-	Remove(guild_id string)
+	Remove(guild_id string) error
 	GetTotalServed() (uint64, bool)
 }
 
@@ -37,11 +37,9 @@ func NewGuildStore(store datastore.BaseStore) *Store {
 const activate = `INSERT INTO Guild (UID) VALUES (?)
 		ON CONFLICT(UID) DO UPDATE SET active = 1, UpdatedAt = CURRENT_TIMESTAMP WHERE active = 0`
 
-func (gs *Store) Add(guild_id string) {
+func (gs *Store) Add(guild_id string) error {
 	_, err := gs.DB().Exec(activate, guild_id)
-	if err != nil {
-		log.Println(err)
-	}
+	return err
 }
 
 // Reconcile consumes the complete single-shard READY snapshot, including outages.
@@ -103,11 +101,9 @@ func (gs *Store) Get(guild_id string) *Guild {
 
 const deactivate = `UPDATE Guild SET Active = 0, UpdatedAt = CURRENT_TIMESTAMP WHERE UID = ? AND Active = 1`
 
-func (gs *Store) Remove(guild_id string) {
+func (gs *Store) Remove(guild_id string) error {
 	_, err := gs.DB().Exec(deactivate, guild_id)
-	if err != nil {
-		log.Println(err)
-	}
+	return err
 }
 
 func (gs *Store) GetTotalServed() (uint64, bool) {

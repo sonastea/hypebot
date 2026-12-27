@@ -96,7 +96,13 @@ guilds with successful playback in the preceding 24 hours, 7 days or 30 days.
 distinct recorded accounts. Configured counts include only nonempty songs in
 installed guilds. Playback history starts at upgrade, with UTC days. Failures
 count failed joins or tracks; drops count conflicts with another channel.
-See [the monitoring plan](MONITORING.md) for NetBird and OTel.
+
+Compose sends OpenTelemetry metrics to `http://otel-collector:4318` every
+minute and keeps `http://hypebot:9464/metrics` available on the Docker network
+during migration. No host port is published. See [monitoring](MONITORING.md)
+for the separate collector, private SigNoz connection and rollback. If you
+run without a collector, set `OTEL_METRICS_EXPORTER=prometheus` for local
+scraping or `OTEL_METRICS_EXPORTER=none` to disable metrics.
 
 ## Running in development
 

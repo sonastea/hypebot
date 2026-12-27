@@ -39,6 +39,7 @@ func (hb *HypeBot) setThemesong(path, guildID, userID string) string {
 	previous, message, err := themesong.Change(hb.db, guildID, userID, path)
 	hb.songMu.Unlock()
 	if err != nil {
+		hb.metrics.WriteError("themesong")
 		log.Printf("changing themesong: %v", err)
 		removeFile(path)
 	} else if previous != path {
@@ -70,7 +71,10 @@ func (hb *HypeBot) joinVoice(guildID, channelID string) (voicePlayer, error) {
 	defer cancel()
 	vc, err := hb.s.ChannelVoiceJoin(ctx, guildID, channelID, false, false)
 	if vc == nil {
-		return nil, fmt.Errorf("no voice connection for guild %s: %v", guildID, err)
+		if err != nil {
+			return nil, err
+		}
+		return nil, fmt.Errorf("no voice connection for guild %s", guildID)
 	}
 	return discordPlayer{hb, vc}, err
 }
@@ -83,23 +87,31 @@ func (p discordPlayer) play(path string) error {
 	return nil
 }
 
-func (p discordPlayer) disconnect() {
-	leaveVoice(p.vc)
+func (p discordPlayer) disconnect() error {
+	return leaveVoice(p.vc)
 }
 
 func (hb *HypeBot) downloadVideo(url, start_time, duration string) (file_path string, err error) {
 	// Hold one slot through validation, download and encoding.
+	hb.metrics.Waiting(1)
 	hb.downloadSem <- struct{}{}
-	defer func() { <-hb.downloadSem }()
+	hb.metrics.DownloadStarted()
+	started := time.Now()
+	result := "validation"
+	defer func() {
+		hb.metrics.DownloadFinished(result, started)
+		<-hb.downloadSem
+	}()
 
 	var filePath string
 
 	valid, err := hb.validateUrl(url)
 	if !valid {
-		log.Printf("It seems the url is not valid: %v", err)
+		log.Println("Video validation failed")
 		return "", err
 	}
 
+	result = "fetch"
 	ytdl, err := exec.LookPath("yt-dlp")
 	if err != nil {
 		log.Printf("It seems like yt-dlp was not found: %v", err)
@@ -128,12 +140,12 @@ func (hb *HypeBot) downloadVideo(url, start_time, duration string) (file_path st
 	cmd := exec.Command(ytdl, args...)
 	data, err := cmd.Output()
 	if err != nil && !isYtdlpMaxDownloads(err) {
-		log.Printf("{yt-dlp}-unhandled: %v (%v, %v, %v) \n", err, url, start_time, duration)
+		log.Printf("{yt-dlp}-unhandled: %v", err)
 		return "", fmt.Errorf("There was an error processing your request ⚠️")
 	}
 
 	if len(data) < 1 {
-		log.Printf("{yt-dlp}-no_data: %v (%v, %v, %v) \n", err, url, start_time, duration)
+		log.Println("{yt-dlp}-no_data")
 		return "", fmt.Errorf("Unable to retrieve requested audio ⚠️")
 	}
 
@@ -145,9 +157,11 @@ func (hb *HypeBot) downloadVideo(url, start_time, duration string) (file_path st
 
 	// Check for valid start time
 	if !videoMetaData.validStart(start_time) {
+		result = "validation"
 		return "", fmt.Errorf("Invalid start time ⚠️")
 	}
 
+	result = "encode"
 	fmpg, err := exec.LookPath("ffmpeg")
 	if err != nil {
 		log.Printf("ffmpeg not found in $PATH: %v", err)
@@ -162,14 +176,14 @@ func (hb *HypeBot) downloadVideo(url, start_time, duration string) (file_path st
 	}
 
 	cmd = exec.Command(fmpg, args...)
-	btt, err := cmd.CombinedOutput()
+	err = cmd.Run()
 	if err != nil {
-		log.Printf("error while running ffmpeg: %v (%v)", err, string(btt))
+		log.Printf("error while running ffmpeg: %v", err)
 		return "", err
 	}
 
 	// Convert opus to dca so we can send to discord voice
-	log.Println("Converting " + fileName + ".opus to " + fileName + ".dca")
+	log.Println("Converting audio to DCA")
 	encodeSession, err := dca.EncodeFile(opusFileComp, dca.StdEncodeOptions)
 	if err != nil {
 		return "", err
@@ -188,8 +202,9 @@ func (hb *HypeBot) downloadVideo(url, start_time, duration string) (file_path st
 		return "", err
 	}
 
-	log.Printf("Created theme song: %v • %v.dca \n", videoMetaData.Title, fileName)
+	log.Println("Created theme song")
 
+	result = "ok"
 	return filePath, nil
 }
 
@@ -224,7 +239,7 @@ func (hb *HypeBot) validateUrl(url string) (bool, error) {
 
 	if err = cmd.Run(); err != nil && !isYtdlpMaxDownloads(err) {
 		dlerr := parseYtdlpError(stderr.String())
-		log.Printf("{yt-dlp}-validation_error: %v - %v\n", err, dlerr)
+		log.Printf("{yt-dlp}-validation_error: %v", err)
 		return false, fmt.Errorf("%s :warning:", dlerr)
 	}
 
@@ -251,7 +266,7 @@ func checkVideoLimits(output string) error {
 
 	seconds, err := strconv.ParseFloat(duration, 64)
 	if err != nil {
-		log.Printf("{yt-dlp}-unknown_duration: %q", output)
+		log.Println("{yt-dlp}-unknown_duration")
 		return fmt.Errorf("Unable to determine the video's length :warning:")
 	}
 	if seconds >= maxVideoSeconds {

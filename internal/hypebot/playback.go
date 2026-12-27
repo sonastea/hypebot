@@ -9,6 +9,7 @@ import (
 
 	"github.com/bwmarrin/discordgo"
 	"github.com/sonastea/hypebot/internal/datastore/guild"
+	"github.com/sonastea/hypebot/internal/telemetry"
 )
 
 // voiceTimeout bounds how long joining or leaving a voice channel may take.
@@ -37,26 +38,31 @@ type playback struct {
 	mu        sync.Mutex
 	playing   bool
 	channelID string
-	queue     []track
+	queue     []queuedTrack
+	metrics   *telemetry.Metrics
 }
 
 type track struct{ path, userID string }
+type queuedTrack struct {
+	track
+	enqueued time.Time
+}
 
 func (p *playback) enqueueTrack(channelID string, song track) enqueueResult {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 
+	if p.playing && p.channelID != channelID {
+		return busy
+	}
+	p.queue = append(p.queue, queuedTrack{song, time.Now()})
+	p.metrics.Queue(1)
 	if p.playing {
-		if p.channelID != channelID {
-			return busy
-		}
-		p.queue = append(p.queue, song)
 		return queued
 	}
 
 	p.playing = true
 	p.channelID = channelID
-	p.queue = []track{song}
 	return startPlayback
 }
 
@@ -69,7 +75,8 @@ func (p *playback) take() (song track, ok bool) {
 	if len(p.queue) == 0 {
 		return track{}, false
 	}
-	song, p.queue = p.queue[0], p.queue[1:]
+	p.metrics.Dequeue(p.queue[0].enqueued)
+	song, p.queue = p.queue[0].track, p.queue[1:]
 	return song, true
 }
 
@@ -104,6 +111,7 @@ func (p *playback) state() (playing bool, channelID string, queue []string) {
 // Membership and playback are tracked separately: a voice event can need a
 // guild's playback before the bot has processed joining that guild.
 type guilds struct {
+	metrics *telemetry.Metrics
 	mu      sync.Mutex
 	members map[string]bool
 	players map[string]*playback
@@ -162,6 +170,7 @@ func (g *guilds) removeLocked(guildID string) bool {
 	g.members[guildID] = false
 	if p := g.players[guildID]; p != nil {
 		p.mu.Lock()
+		p.metrics.Queue(-len(p.queue))
 		p.queue = nil
 		p.mu.Unlock()
 	}
@@ -185,7 +194,7 @@ func (g *guilds) playback(guildID string) *playback {
 func (g *guilds) playbackLocked(guildID string) *playback {
 	p, ok := g.players[guildID]
 	if !ok {
-		p = &playback{}
+		p = &playback{metrics: g.metrics}
 		g.players[guildID] = p
 	}
 	return p
@@ -193,7 +202,7 @@ func (g *guilds) playbackLocked(guildID string) *playback {
 
 type voicePlayer interface {
 	play(path string) error
-	disconnect()
+	disconnect() error
 }
 
 func (hb *HypeBot) playOrQueue(guildID, channelID string, song track, join func() (voicePlayer, error)) {
@@ -217,6 +226,7 @@ func (hb *HypeBot) playOrQueue(guildID, channelID string, song track, join func(
 	// track, including when more arrivals raced with the connection attempt.
 	for {
 		var player voicePlayer
+		connected := false
 		for {
 			track, ok := pb.take()
 			if !ok {
@@ -224,20 +234,31 @@ func (hb *HypeBot) playOrQueue(guildID, channelID string, song track, join func(
 			}
 			var err error
 			if player == nil {
+				start := time.Now()
 				player, err = join()
+				hb.metrics.Voice("join", start, err)
+				if err == nil {
+					connected = true
+					hb.metrics.Connections(1)
+				}
 			}
 			if err == nil {
 				err = player.play(track.path)
 			}
 			if err != nil {
 				hb.record(guildID, track, guild.Failed)
-				log.Printf("playback failed for %s in %s: %v", track.path, guildID, err)
+				log.Printf("playback failed (%T)", err)
 				break
 			}
 			hb.record(guildID, track, guild.Played)
 		}
 		if player != nil {
-			player.disconnect()
+			start := time.Now()
+			err := player.disconnect()
+			hb.metrics.Voice("leave", start, err)
+			if connected {
+				hb.metrics.Connections(-1)
+			}
 		}
 		if !pb.finish() {
 			return
@@ -246,7 +267,9 @@ func (hb *HypeBot) playOrQueue(guildID, channelID string, song track, join func(
 }
 
 func (hb *HypeBot) record(id string, song track, outcome guild.Outcome) {
+	hb.metrics.Playback(outcome)
 	if err := hb.guildStore.Record(id, song.userID, outcome, time.Now()); err != nil {
+		hb.metrics.WriteError("activity")
 		log.Printf("recording playback: %v", err)
 	}
 }
@@ -263,22 +286,23 @@ const leaveAckTimeout = time.Minute
 // If the acknowledgment is slow, leaveVoice keeps waiting up to
 // leaveAckTimeout. If it never arrives, or the leave could not be sent, the
 // connection is killed locally so discordgo forgets it.
-func leaveVoice(vc *discordgo.VoiceConnection) {
+func leaveVoice(vc *discordgo.VoiceConnection) error {
 	ctx, cancel := context.WithTimeout(context.Background(), voiceTimeout)
 	err := vc.Disconnect(ctx)
 	cancel()
 	if err == nil {
-		return
+		return nil
 	}
 
 	if errors.Is(err, context.DeadlineExceeded) {
 		select {
 		case <-vc.DeadChannel(): // acknowledged late
-			return
+			return err // Still exceeded the initial deadline.
 		case <-time.After(leaveAckTimeout):
 		}
 	}
 
 	log.Printf("failed to leave voice channel cleanly, dropping the connection: %v", err)
 	vc.Kill()
+	return err
 }

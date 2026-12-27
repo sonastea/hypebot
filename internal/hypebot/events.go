@@ -15,7 +15,10 @@ func (hb *HypeBot) listenVoiceStateUpdate(s *discordgo.Session, e *discordgo.Voi
 		return
 	}
 	if !hb.userStore.Find(e.GuildID, e.UserID) {
-		hb.userStore.Add(user.User{Guild_ID: e.GuildID, UID: e.UserID})
+		if err := hb.userStore.Add(user.User{Guild_ID: e.GuildID, UID: e.UserID}); err != nil {
+			hb.metrics.WriteError("user")
+			log.Println(err)
+		}
 	}
 	if path, ok := hb.userStore.GetThemesong(e.GuildID, e.UserID); ok {
 		hb.playOrQueue(e.GuildID, e.ChannelID, track{path: path, userID: e.UserID}, func() (voicePlayer, error) {
@@ -30,13 +33,19 @@ func (hb *HypeBot) listenOnJoinServer(s *discordgo.Session, e *discordgo.GuildCr
 		return
 	}
 
-	hb.guildStore.Add(e.ID)
-	log.Printf("Joined server `%s`:%s \n", e.Guild.Name, e.ID)
+	if err := hb.guildStore.Add(e.ID); err != nil {
+		hb.metrics.WriteError("membership")
+		log.Println(err)
+	}
+	log.Println("Joined server")
 }
 
 func (hb *HypeBot) listenOnLeaveServer(s *discordgo.Session, e *discordgo.GuildDelete) {
 	if !e.Unavailable && hb.guilds.remove(e.ID) {
-		hb.guildStore.Remove(e.ID)
-		log.Printf("%s removed HypeBot. \n", e.ID)
+		if err := hb.guildStore.Remove(e.ID); err != nil {
+			hb.metrics.WriteError("membership")
+			log.Println(err)
+		}
+		log.Println("Server removed HypeBot")
 	}
 }

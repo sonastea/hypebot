@@ -19,6 +19,7 @@ import (
 	"github.com/sonastea/hypebot/internal/datastore"
 	"github.com/sonastea/hypebot/internal/datastore/guild"
 	"github.com/sonastea/hypebot/internal/datastore/user"
+	"github.com/sonastea/hypebot/internal/telemetry"
 )
 
 // Variables used for command line parameters
@@ -34,6 +35,8 @@ var (
 )
 
 type HypeBot struct {
+	pipeline         *telemetry.Pipeline
+	metrics          *telemetry.Metrics
 	songMu           sync.Mutex
 	downloadSem      chan struct{} // Limits concurrent downloads to prevent resource exhaustion
 	disabledCommands map[string]bool
@@ -240,6 +243,7 @@ func (hb *HypeBot) initGuildStore() {
 
 	hb.guilds.reconcile(ids)
 	if err := hb.guildStore.Reconcile(ids); err != nil {
+		hb.metrics.WriteError("reconcile")
 		log.Printf("reconciling guild membership: %v", err)
 	}
 }
@@ -252,18 +256,30 @@ func (hb *HypeBot) setCustomStatus() {
 }
 
 func (hb *HypeBot) Run() chan os.Signal {
+	pipeline, err := telemetry.Start(hb.guildStore.Activity)
+	if err != nil {
+		log.Printf("metrics disabled: %v", err)
+	} else if pipeline != nil {
+		hb.pipeline = pipeline
+		hb.metrics = pipeline.Metrics
+		hb.guilds.metrics = hb.metrics
+	}
 	// Configure the session before Open starts its gateway goroutines, which
 	// read these fields concurrently. Intents are also reused on reconnect.
 	hb.s.StateEnabled = true
-	hb.s.LogLevel = discordgo.LogInformational
+	// Informational Gateway logs include connection URLs and query strings.
+	hb.s.LogLevel = discordgo.LogWarning
 	hb.s.Identify.Intents = discordgo.MakeIntent(discordgo.IntentsGuilds | discordgo.IntentsGuildVoiceStates)
 	// Apply membership events in gateway order; voice and command work runs separately.
 	hb.s.SyncEvents = true
 	hb.s.AddHandler(func(s *discordgo.Session, e *discordgo.Ready) {
+		hb.metrics.Gateway("ready")
 		if e.Guilds != nil && s.ShardCount <= 1 {
 			hb.initGuildStore()
 		}
 	})
+	hb.s.AddHandler(func(*discordgo.Session, *discordgo.Resumed) { hb.metrics.Gateway("resumed") })
+	hb.s.AddHandler(func(*discordgo.Session, *discordgo.Disconnect) { hb.metrics.Gateway("disconnect") })
 	hb.s.AddHandler(hb.listenOnJoinServer)
 	hb.s.AddHandler(hb.listenOnLeaveServer)
 	hb.s.AddHandler(func(s *discordgo.Session, e *discordgo.VoiceStateUpdate) {
@@ -271,8 +287,9 @@ func (hb *HypeBot) Run() chan os.Signal {
 	})
 
 	// Create websocket connection to discord with the discord session
-	err := hb.s.Open()
+	err = hb.s.Open()
 	if err != nil {
+		hb.pipeline.Stop()
 		log.Println("Error opening connection:", err)
 		return nil
 	}
@@ -280,7 +297,7 @@ func (hb *HypeBot) Run() chan os.Signal {
 	hb.handleCommands()
 	hb.setCustomStatus()
 
-	log.Printf("%v #%v is now running. Press CTRL-C to exit.\n", hb.s.State.User.Username, hb.s.State.User.Discriminator)
+	log.Println("HypeBot is now running. Press CTRL-C to exit.")
 
 	stop := make(chan os.Signal, 1)
 	signal.Notify(stop, syscall.SIGINT, syscall.SIGTERM, os.Interrupt)
@@ -288,7 +305,9 @@ func (hb *HypeBot) Run() chan os.Signal {
 }
 
 func (hb *HypeBot) Stop() error {
-	if err := hb.s.Close(); err != nil {
+	err := hb.s.Close()
+	hb.pipeline.Stop()
+	if err != nil {
 		return err
 	}
 
@@ -306,7 +325,7 @@ func (hb *HypeBot) Stop() error {
 		}
 	}
 
-	log.Printf("%v #%v has gracefully shut down. \n", hb.s.State.User.Username, hb.s.State.User.Discriminator)
+	log.Println("HypeBot has gracefully shut down.")
 
 	return nil
 }

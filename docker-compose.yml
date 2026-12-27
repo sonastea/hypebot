@@ -24,6 +24,10 @@ services:
       - HYPEBASE_PATH=/app/data/hypebase.db
       - MAX_CONCURRENT_DOWNLOADS=${MAX_CONCURRENT_DOWNLOADS:-2}
       - HYPEBOT_HEALTHCHECK=1
+      - OTEL_METRICS_EXPORTER=${OTEL_METRICS_EXPORTER:-prometheus,otlp}
+      - OTEL_EXPORTER_OTLP_ENDPOINT=${OTEL_EXPORTER_OTLP_ENDPOINT:-http://otel-collector:4318}
+      - OTEL_METRIC_EXPORT_INTERVAL=${OTEL_METRIC_EXPORT_INTERVAL:-60000}
+      - HYPEBOT_METRICS_ADDR=${HYPEBOT_METRICS_ADDR:-:9464}
     healthcheck:
       test: ["CMD", "test", "-f", "/tmp/hypebot-ready"]
       start_period: 10s

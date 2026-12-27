@@ -1,0 +1,178 @@
+extensions:
+  file_storage:
+    directory: /var/lib/otelcol
+    create_directory: true
+
+receivers:
+  otlp:
+    protocols:
+      http:
+        endpoint: 0.0.0.0:4318
+        max_request_body_size: 1048576
+  host_metrics:
+    root_path: /hostfs
+    collection_interval: 30s
+    scrapers:
+      cpu:
+        metrics:
+          system.cpu.utilization: {enabled: true}
+      memory:
+        metrics:
+          system.linux.memory.available: {enabled: true}
+          system.memory.limit: {enabled: true}
+      disk: {}
+      filesystem:
+        include_mount_points:
+          match_type: strict
+          mount_points: ["/"]
+  docker_stats:
+    endpoint: unix:///proxy/docker.sock
+    collection_interval: 30s
+    metrics:
+      container.cpu.utilization: {enabled: true}
+      container.cpu.throttling_data.throttled_time: {enabled: true}
+      container.memory.usage.total: {enabled: true}
+  file_log/caddy:
+    include: [/var/log/caddy/hypebot.log]
+    start_at: beginning
+    storage: file_storage
+    operators:
+      - type: json_parser
+        parse_from: body
+        parse_to: attributes.caddy
+        on_error: drop_quiet
+        timestamp:
+          parse_from: attributes.caddy.timestamp
+          layout: '%Y-%m-%dT%H:%M:%SZ'
+      - type: filter
+        expr: 'attributes.caddy?.request == nil'
+      - type: move
+        from: attributes.caddy.request.host
+        to: attributes["server.address"]
+      - type: move
+        from: attributes.caddy.request.method
+        to: attributes["http.request.method"]
+      - type: move
+        from: attributes.caddy.status
+        to: attributes["http.response.status_code"]
+      - type: move
+        from: attributes.caddy.size
+        to: attributes["http.response.size"]
+      - type: move
+        from: attributes.caddy.duration
+        to: attributes["http.server.request.duration"]
+      - type: add
+        field: attributes["url.path"]
+        value: 'EXPR(split(attributes.caddy.request.uri, "?")[0])'
+      - type: add
+        field: attributes["client.address"]
+        value: 'EXPR("Cf-Connecting-Ip" in attributes.caddy.request.headers ? attributes.caddy.request.headers["Cf-Connecting-Ip"][0] : attributes.caddy.request.remote_ip)'
+      - type: remove
+        field: attributes.caddy
+  journald/apps:
+    directory: /var/log/journal
+    start_at: end
+    storage: file_storage
+    matches:
+      - CONTAINER_NAME: hypebot
+      - CONTAINER_NAME: hypeserver
+  journald/oom:
+    directory: /var/log/journal
+    start_at: end
+    storage: file_storage
+    matches:
+      - _TRANSPORT: kernel
+    grep: 'Out of memory: Killed process|Memory cgroup out of memory: Killed process'
+    operators:
+      - type: add
+        field: body
+        value: "Kernel OOM kill"
+
+processors:
+  memory_limiter:
+    check_interval: 1s
+    limit_mib: 150
+    spike_limit_mib: 40
+  resource/host:
+    attributes:
+      - {key: host.name, value: hypebot, action: upsert}
+      - {key: deployment.environment.name, value: production, action: upsert}
+  resource/caddy:
+    attributes:
+      - {key: service.name, value: hypebot-caddy, action: upsert}
+  resource/infra:
+    attributes:
+      - {key: service.name, value: hypebot-host, action: upsert}
+  transform/caddy:
+    error_mode: propagate
+    log_statements:
+      - 'keep_keys(log.attributes, ["server.address", "http.request.method", "http.response.status_code", "http.response.size", "http.server.request.duration", "url.path", "client.address"])'
+      - 'set(log.attributes["server.address"], "other") where not IsMatch(log.attributes["server.address"], "^(www\\.)?hypebot\\.dev$")'
+      - 'set(log.attributes["url.path"], "/other") where not IsMatch(log.attributes["url.path"], "^/((admin/)?stats|robots\\.txt|favicon\\.ico)?$")'
+      - 'set(log.attributes["http.request.method"], "OTHER") where not IsMatch(log.attributes["http.request.method"], "^(GET|HEAD|OPTIONS|POST|PUT|DELETE|PATCH)$")'
+      - 'delete_key(log.attributes, "client.address") where not IsMatch(log.attributes["client.address"], "^[0-9a-fA-F:.]{3,45}$")'
+      - 'set(log.body, Concat([log.attributes["http.request.method"], log.attributes["server.address"], log.attributes["url.path"], String(log.attributes["http.response.status_code"])], " "))'
+  groupbyattrs/apps:
+    keys: [service.name]
+  transform/apps:
+    error_mode: propagate
+    log_statements:
+      - 'set(log.cache["message"], log.body["MESSAGE"])'
+      - 'keep_keys(log.attributes, [])'
+      - 'set(log.attributes["service.name"], log.body["CONTAINER_NAME"])'
+      - 'set(log.body, "Application event")'
+      - 'set(log.body, "Application error") where IsMatch(log.cache["message"], "(?i)error|fail|panic|timeout")'
+      - 'set(log.body, "Gateway event") where IsMatch(log.cache["message"], "(?i)gateway|heartbeat|websocket")'
+      - 'set(log.body, "Service started") where IsMatch(log.cache["message"], "is now running|HypeServer listening")'
+      - 'set(log.body, "Service stopped") where IsMatch(log.cache["message"], "shut down|Shutdown successful")'
+      - 'set(log.body, "Server joined") where IsMatch(log.cache["message"], "Joined server")'
+      - 'set(log.body, "Server left") where IsMatch(log.cache["message"], "removed HypeBot")'
+      - 'set(log.body, "Themesong created") where IsMatch(log.cache["message"], "Created theme song")'
+      - 'set(log.body, "Playback failed") where IsMatch(log.cache["message"], "playback failed")'
+      - 'set(log.body, "Download failed") where IsMatch(log.cache["message"], "yt-dlp|error while running ffmpeg")'
+      - 'set(log.body, "Activity write failed") where IsMatch(log.cache["message"], "recording playback:")'
+  filter/bot:
+    error_mode: propagate
+    metric_conditions:
+      - 'resource.attributes["service.name"] != "hypebot"'
+      - 'not IsMatch(metric.name, "^hypebot\\.")'
+  transform/bot:
+    error_mode: propagate
+    metric_statements:
+      - 'keep_keys(resource.attributes, ["service.name"])'
+      - 'keep_keys(datapoint.attributes, ["kind", "state", "window", "operation", "result", "outcome"])'
+
+exporters:
+  otlp_http:
+    endpoint: ${env:SIGNOZ_ENDPOINT}
+    sending_queue:
+      queue_size: 100
+      num_consumers: 2
+      batch:
+        flush_timeout: 5s
+
+service:
+  extensions: [file_storage]
+  telemetry:
+    metrics: {level: none}
+  pipelines:
+    metrics/bot:
+      receivers: [otlp]
+      processors: [memory_limiter, filter/bot, transform/bot, resource/host]
+      exporters: [otlp_http]
+    metrics/infra:
+      receivers: [host_metrics, docker_stats]
+      processors: [memory_limiter, resource/infra, resource/host]
+      exporters: [otlp_http]
+    logs/caddy:
+      receivers: [file_log/caddy]
+      processors: [memory_limiter, transform/caddy, resource/caddy, resource/host]
+      exporters: [otlp_http]
+    logs/apps:
+      receivers: [journald/apps]
+      processors: [memory_limiter, transform/apps, groupbyattrs/apps, resource/host]
+      exporters: [otlp_http]
+    logs/oom:
+      receivers: [journald/oom]
+      processors: [memory_limiter, resource/infra, resource/host]
+      exporters: [otlp_http]

@@ -166,11 +166,15 @@ func TestRunAndStop(t *testing.T) {
 	token := Token
 	t.Cleanup(func() { Token = token })
 	Token = os.Getenv("TEST_TOKEN")
+	t.Setenv("OTEL_METRICS_EXPORTER", "prometheus")
+	t.Setenv("OTEL_SDK_DISABLED", "false")
+	t.Setenv("HYPEBOT_METRICS_ADDR", "127.0.0.1:0")
 
 	db := testutils.NewStore(t).DB()
 	hb, err := NewHypeBot(db)
 	require.NoError(t, err)
 	botChan := hb.Run()
+	assert.NotNil(t, hb.metrics)
 	require.NotNil(t, botChan, "HypeBot should connect and provide a shutdown signal channel")
 	t.Cleanup(func() {
 		signal.Stop(botChan)

@@ -20,7 +20,7 @@ type User struct {
 
 type UserStore interface {
 	Find(guild_id string, user_id string) bool
-	Add(user User)
+	Add(user User) error
 	GetThemesong(guild_id string, user_id string) (filePath string, ok bool)
 	GetTotalServed() (uint64, bool)
 }
@@ -41,14 +41,12 @@ func (us *Store) Find(guild_id string, user_id string) bool {
 	return err == nil
 }
 
-func (us *Store) Add(user User) {
+func (us *Store) Add(user User) error {
 	// Existing databases have no unique constraint on (guild_id, UID).
 	_, err := us.DB().Exec(`INSERT INTO User (guild_id, UID)
 		SELECT ?1, ?2 WHERE NOT EXISTS (SELECT 1 FROM User WHERE guild_id = ?1 AND UID = ?2)`,
 		user.Guild_ID, user.UID)
-	if err != nil {
-		log.Println(err)
-	}
+	return err
 }
 
 func (us *Store) GetThemesong(guild_id string, user_id string) (filePath string, ok bool) {
