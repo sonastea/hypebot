@@ -1,6 +1,7 @@
 package hypebot
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"flag"
@@ -37,6 +38,7 @@ var (
 type HypeBot struct {
 	pipeline         *telemetry.Pipeline
 	metrics          *telemetry.Metrics
+	stopUptime       context.CancelFunc // nil unless reporting to Uptime Kuma
 	songMu           sync.Mutex
 	downloadSem      chan struct{} // Limits concurrent downloads to prevent resource exhaustion
 	disabledCommands map[string]bool
@@ -297,6 +299,14 @@ func (hb *HypeBot) Run() chan os.Signal {
 	hb.handleCommands()
 	hb.setCustomStatus()
 
+	if pusher, err := newUptimePusher(func() bool { return gatewayHealthy(hb.s) }); err != nil {
+		log.Printf("uptime reporting disabled: %v", err)
+	} else if pusher != nil {
+		ctx, cancel := context.WithCancel(context.Background())
+		hb.stopUptime = cancel
+		go pusher.run(ctx)
+	}
+
 	log.Println("HypeBot is now running. Press CTRL-C to exit.")
 
 	stop := make(chan os.Signal, 1)
@@ -305,6 +315,9 @@ func (hb *HypeBot) Run() chan os.Signal {
 }
 
 func (hb *HypeBot) Stop() error {
+	if hb.stopUptime != nil {
+		hb.stopUptime()
+	}
 	err := hb.s.Close()
 	hb.pipeline.Stop()
 	if err != nil {

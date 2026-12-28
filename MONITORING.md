@@ -139,6 +139,24 @@ SQLite refreshes happen off the scrape path. Failures retain the last good
 snapshot. Process counters include playback outcomes even if writes fail.
 Use counter increases for recent events and the SQLite gauges for exact totals.
 
+## Uptime checks
+
+Uptime Kuma sends the down alerts. Attach a notification channel to each monitor.
+
+| Monitor | Type | What it checks |
+| --- | --- | --- |
+| Website (HypeBot) | HTTP, 60 s | `https://hypebot.dev` through the tunnel and HAProxy |
+| API (HypeServer) | Keyword, 60 s | `https://hypebot.dev/stats` |
+| Discord bot (HypeBot) | Push, 120 s, zero retries | The bot is running and Discord acknowledged a heartbeat within 100 seconds |
+
+The bot logs only when pushes start failing or recover.
+
+To enable the bot monitor, create it paused, then set its HTTPS push URL as
+`UPTIME_KUMA_PUSH_URL` in the private `~/hypebot/.env` and recreate the bot.
+Resume the monitor once the release is running. The URL contains a token: keep
+it out of Git and logs. An alert can also mean the VPS or the route to Kuma is
+down; check for `Uptime Kuma push failed` in `docker logs hypebot`.
+
 ## Dashboard and alert follow-up
 
 After live bot verification, extend Web requests with `/stats` traffic and

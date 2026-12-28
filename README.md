@@ -31,6 +31,7 @@ Run the image in a container
    - `TOKEN`    - Your discord bot token.
    - `GUILD_ID` - Your discord server id.
    - `PROXY_URL` – A proxy url to use when making requests. *(Optional)*
+   - `UPTIME_KUMA_PUSH_URL` – HTTPS URL of an Uptime Kuma push monitor. See [uptime checks](MONITORING.md#uptime-checks). *(Optional)*
    - `CUSTOM_STATUS` – The custom status message for your bot. *(Optional)*
    - `POToken`  - Proof of Origin token. Only used when `-disable_potoken=false`. *(Optional)*
 
