@@ -85,7 +85,7 @@ Set `MAX_CONCURRENT_DOWNLOADS` in `.env` to an integer from 1 to 10 (default
 
 `GET /stats` retains its public lifetime counts. `GET /admin/stats` is served
 only on **HypeServer's own loopback** at `127.0.0.1:3001`. It has no application
-authentication. Do not proxy it through public Caddy. For Docker, run:
+authentication. Do not proxy it publicly. For Docker, run:
 
 ```bash
 ssh hypebot 'docker exec hypeserver wget -qO- http://127.0.0.1:3001/admin/stats'
@@ -100,10 +100,9 @@ count failed joins or tracks; drops count conflicts with another channel.
 
 Compose sends OpenTelemetry metrics to `http://otel-collector:4318` every
 minute and keeps `http://hypebot:9464/metrics` available on the Docker network
-during migration. No host port is published. See [monitoring](MONITORING.md)
-for the separate collector, private SigNoz connection and rollback. If you
-run without a collector, set `OTEL_METRICS_EXPORTER=prometheus` for local
-scraping or `OTEL_METRICS_EXPORTER=none` to disable metrics.
+for manual checks. No host port is published for metrics. If you run without
+a collector, set `OTEL_METRICS_EXPORTER=prometheus` for local scraping or
+`OTEL_METRICS_EXPORTER=none` to disable metrics. See [monitoring](MONITORING.md).
 
 ## Running in development
 
