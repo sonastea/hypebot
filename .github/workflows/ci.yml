@@ -112,7 +112,7 @@ jobs:
         uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
         with:
           path: ${{ runner.temp }}/compiler/go.tar
-          key: alpine-amd64-${{ steps.golang.outputs.digest }}-${{ hashFiles('docker/*/Dockerfile', '.github/scripts/compiler-cache.Dockerfile', 'go.mod', 'go.sum') }}
+          key: alpine-amd64-${{ steps.golang.outputs.digest }}-${{ hashFiles('docker/**', '.github/scripts/compiler-cache.Dockerfile', 'go.mod', 'go.sum') }}
 
       - name: Seed shared BuildKit cache
         if: steps.compiler.outputs.cache-hit == 'true'

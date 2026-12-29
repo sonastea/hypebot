@@ -169,6 +169,11 @@ Both Docker builds share a Go compiler cache. CI transfers that cache across
 hosted runners, keyed by the Go base image digest, module files and
 Dockerfiles, so a new Go patch release saves a new cache. Go validates build
 inputs and the cache is partitioned by Alpine compiler and musl versions.
+The same cache holds the HypeBot image's own FFmpeg and QuickJS builds.
+`docker/hypebot/build-tools.sh` compiles only the audio formats the bot needs
+and `slim-python.sh` trims Python to what yt-dlp needs. Their versions and
+yt-dlp's are pinned in the Dockerfile, so update them there; yt-dlp especially,
+because YouTube changes regularly break old releases.
 Base image pulls, Alpine package refreshes and image smoke tests still run.
 The two image pushes run concurrently, as do the two registry promotions.
 

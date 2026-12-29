@@ -33,7 +33,10 @@ test-hypebot-image:
 	docker run --rm --network none --entrypoint /bin/sh hypebot:ci-test -ec '\
 		ldd ./hypebot; \
 		ffmpeg -v error -f lavfi -i sine=duration=0.1 -af loudnorm -c:a libopus -f opus - > /dev/null; \
-		python3 --version; deno --version; yt-dlp --version'
+		ffprobe -version > /dev/null; ffmpeg -v error -protocols | grep -qw https; \
+		test "$$(qjs -e "print(6*7)")" = 42; \
+		yt-dlp -v 2>&1 | grep -E "yt-dlp version|exe versions|JS runtimes: quickjs"; \
+		yt-dlp -v 2>&1 | grep -q "JS runtimes: quickjs"'
 
 test-hypeserver-image:
 	docker buildx build $(BUILDX_FLAGS) --load --pull --no-cache-filter build-deps -f docker/hypeserver/Dockerfile -t hypeserver:ci-test .
