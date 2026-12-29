@@ -88,7 +88,7 @@ only on **HypeServer's own loopback** at `127.0.0.1:3001`. It has no application
 authentication. Do not proxy it publicly. For Docker, run:
 
 ```bash
-ssh hypebot 'docker exec hypeserver wget -qO- http://127.0.0.1:3001/admin/stats'
+docker exec hypeserver wget -qO- http://127.0.0.1:3001/admin/stats
 ```
 
 `servers.installed` follows Discord membership. Active windows count installed
