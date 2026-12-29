@@ -212,7 +212,10 @@ jobs:
           LATEST: ${{ steps.version.outputs.latest }}
         run: |
           if ! gh release view "$VERSION" > /dev/null 2>&1; then
-            gh release create "$VERSION" --target "$GITHUB_SHA" --generate-notes --latest="$LATEST"
+            # Release emails read "Release <tag> - <title>"; untitled repeats the tag.
+            # Use the commit subject without its "type(scope)!: " prefix.
+            title=$(git log -1 --format=%s "$GITHUB_SHA" | sed -E 's/^[a-z]+(\([^)]*\))?!?: *//')
+            gh release create "$VERSION" --title "$title" --target "$GITHUB_SHA" --generate-notes --latest="$LATEST"
           fi
 
   deploy:
