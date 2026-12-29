@@ -166,7 +166,8 @@ since the last tag:
 | only `chore:`, `ci:`, `docs:`, `test:`, `refactor:` etc. | no release |
 
 Both Docker builds share a Go compiler cache. CI transfers that cache across
-hosted runners, keyed by the module files and Dockerfiles. Go validates build
+hosted runners, keyed by the Go base image digest, module files and
+Dockerfiles, so a new Go patch release saves a new cache. Go validates build
 inputs and the cache is partitioned by Alpine compiler and musl versions.
 Base image pulls, Alpine package refreshes and image smoke tests still run.
 The two image pushes run concurrently, as do the two registry promotions.
