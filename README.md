@@ -166,9 +166,10 @@ since the last tag:
 | only `chore:`, `ci:`, `docs:`, `test:`, `refactor:` etc. | no release |
 
 Both Docker builds share a Go compiler cache. CI transfers that cache across
-hosted runners, keyed by the Go base image digest, module files and
-Dockerfiles, so a new Go patch release saves a new cache. When the key changes,
-the build starts from the most recent older cache. Go validates build
+hosted runners, keyed by the Go base image digest, Alpine build package
+versions, module files and Dockerfiles, so a new Go patch release or Alpine
+update saves a new cache. When the key changes, the build starts from the most
+recent older cache. Go validates build
 inputs and the cache is partitioned by Alpine compiler and musl versions.
 The same cache holds the HypeBot image's own FFmpeg and QuickJS builds.
 `docker/hypebot/build-tools.sh` compiles only the audio formats the bot needs

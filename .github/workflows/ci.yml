@@ -107,14 +107,29 @@ jobs:
           [[ $digest == sha256:* ]]
           echo "digest=${digest#sha256:}" >> "$GITHUB_OUTPUT"
 
+      # The builds partition the cache by Alpine package version. Without those
+      # versions in the key, an Alpine update leaves a stale cache that still
+      # matches exactly, so every run recompiles and none saves the result.
+      - name: Resolve Alpine build packages
+        id: packages
+        shell: bash
+        run: |
+          image=$(sed -nE 's/^FROM golang:[^ ]+-alpine([0-9.]+) AS build-deps$/alpine:\1/p' docker/*/Dockerfile | sort -u)
+          packages=$(sed -nE 's/^RUN apk add --no-cache ([^&]+)$/\1/p' docker/*/Dockerfile | sort -u)
+          [[ -n $image && -n $packages ]]
+          versions=$(xargs docker run --rm "$image" apk add --no-cache --simulate <<< "$packages")
+          echo "$versions"
+          echo "hash=$(sha256sum <<< "$versions" | cut -c1-16)" >> "$GITHUB_OUTPUT"
+
       - name: Restore Alpine Go compiler cache
         id: compiler
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/compiler/go.tar
-          key: alpine-amd64-${{ steps.golang.outputs.digest }}-${{ hashFiles('docker/**', '.github/scripts/compiler-cache.Dockerfile', 'go.mod', 'go.sum') }}
+          key: alpine-amd64-${{ steps.golang.outputs.digest }}-${{ steps.packages.outputs.hash }}-${{ hashFiles('docker/**', '.github/scripts/compiler-cache.Dockerfile', 'go.mod', 'go.sum') }}
           # An older cache still holds the compiled FFmpeg and most Go packages.
           restore-keys: |
+            alpine-amd64-${{ steps.golang.outputs.digest }}-${{ steps.packages.outputs.hash }}-
             alpine-amd64-${{ steps.golang.outputs.digest }}-
             alpine-amd64-
 
