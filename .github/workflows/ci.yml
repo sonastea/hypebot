@@ -113,10 +113,19 @@ jobs:
         with:
           path: ${{ runner.temp }}/compiler/go.tar
           key: alpine-amd64-${{ steps.golang.outputs.digest }}-${{ hashFiles('docker/**', '.github/scripts/compiler-cache.Dockerfile', 'go.mod', 'go.sum') }}
+          # An older cache still holds the compiled FFmpeg and most Go packages.
+          restore-keys: |
+            alpine-amd64-${{ steps.golang.outputs.digest }}-
+            alpine-amd64-
 
+      # cache-hit is only true for an exact key, so check for the file to also
+      # seed from a fallback.
       - name: Seed shared BuildKit cache
-        if: steps.compiler.outputs.cache-hit == 'true'
         run: |
+          if [[ ! -f $RUNNER_TEMP/compiler/go.tar ]]; then
+            echo "No compiler cache to seed"
+            exit 0
+          fi
           docker buildx build --build-arg CACHE_RUN="$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" --target restore --output type=cacheonly \
             -f .github/scripts/compiler-cache.Dockerfile "$RUNNER_TEMP/compiler"
 
