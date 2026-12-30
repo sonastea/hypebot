@@ -45,32 +45,6 @@ func TestSetupEnv(t *testing.T) {
 	assert.False(t, hb.isCommandDisabled("other"))
 }
 
-func TestApplyMiddlewaresRunsInOrder(t *testing.T) {
-	var calls []string
-	record := func(name string) Middleware {
-		return func(s *discordgo.Session, i *discordgo.InteractionCreate, next InteractionCreateHandler) {
-			calls = append(calls, name+":before")
-			next(s, i)
-			calls = append(calls, name+":after")
-		}
-	}
-	stop := func(s *discordgo.Session, i *discordgo.InteractionCreate, next InteractionCreateHandler) {
-		calls = append(calls, "stop")
-	}
-	handler := func(s *discordgo.Session, i *discordgo.InteractionCreate) { calls = append(calls, "handler") }
-
-	applyMiddlewares(handler, []Middleware{record("outer"), record("inner")})(nil, nil)
-	assert.Equal(t, []string{"outer:before", "inner:before", "handler", "inner:after", "outer:after"}, calls)
-
-	calls = nil
-	applyMiddlewares(handler, []Middleware{record("outer"), stop, record("inner")})(nil, nil)
-	assert.Equal(t, []string{"outer:before", "stop", "outer:after"}, calls, "a middleware can short-circuit the chain")
-
-	calls = nil
-	applyMiddlewares(handler, nil)(nil, nil)
-	assert.Equal(t, []string{"handler"}, calls)
-}
-
 func TestDisablePOTokenFlag(t *testing.T) {
 	f := flag.Lookup("disable_potoken")
 	require.NotNil(t, f)

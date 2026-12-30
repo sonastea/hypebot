@@ -10,7 +10,6 @@ import (
 	"log"
 	"os"
 	"os/signal"
-	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -52,11 +51,6 @@ type HypeBot struct {
 	userStore  *user.Store
 }
 
-type (
-	InteractionCreateHandler func(s *discordgo.Session, i *discordgo.InteractionCreate)
-	Middleware               func(s *discordgo.Session, i *discordgo.InteractionCreate, next InteractionCreateHandler)
-)
-
 func setupEnv() {
 	POToken = os.Getenv("POToken")
 	ProxyURL = os.Getenv("PROXY_URL")
@@ -74,17 +68,6 @@ func init() {
 	flag.StringVar(&GuildID, "g", "", "Guild in which bot is running")
 	flag.BoolVar(&DisablePOToken, "disable_potoken", true, "Proof of origin token")
 	flag.BoolVar(&RemoveCommands, "rmcmd", true, "Remove all commands after shutdowning or not")
-}
-
-func applyMiddlewares(handler InteractionCreateHandler, middlewares []Middleware) InteractionCreateHandler {
-	for _, mw := range slices.Backward(middlewares) {
-		next := handler
-		handler = InteractionCreateHandler(func(s *discordgo.Session, i *discordgo.InteractionCreate) {
-			mw(s, i, next)
-		})
-	}
-
-	return handler
 }
 
 func downloadLimit() (int, error) {
@@ -158,19 +141,6 @@ func (hb *HypeBot) isCommandDisabled(name string) bool {
 	return hb.disabledCommands[name]
 }
 
-func (hb *HypeBot) cmdCheckMiddleware(name string) Middleware {
-	return func(s *discordgo.Session, i *discordgo.InteractionCreate, next InteractionCreateHandler) {
-		hb.respondCmdProcessing(s, i, name)
-
-		if hb.isCommandDisabled(name) {
-			hb.respondCmdDisabled(s, i, name)
-			return
-		}
-
-		next(s, i)
-	}
-}
-
 func (hb *HypeBot) disableCommands() {
 	disabledCommands := make(map[string]bool, len(commands))
 	if DisableCommands != "" {
@@ -192,7 +162,7 @@ func (hb *HypeBot) handleInteraction(s *discordgo.Session, i *discordgo.Interact
 	if !ok {
 		return
 	}
-	var handler InteractionCreateHandler
+	var handler func(*discordgo.Session, *discordgo.InteractionCreate)
 	switch data.Name {
 	case "clear":
 		handler = hb.clearCommand
@@ -211,7 +181,12 @@ func (hb *HypeBot) handleInteraction(s *discordgo.Session, i *discordgo.Interact
 		})
 		return
 	}
-	applyMiddlewares(handler, []Middleware{hb.cmdCheckMiddleware(data.Name)})(s, i)
+	hb.respondCmdProcessing(s, i, data.Name)
+	if hb.isCommandDisabled(data.Name) {
+		hb.respondCmdDisabled(s, i, data.Name)
+		return
+	}
+	handler(s, i)
 }
 
 func (hb *HypeBot) handleCommands() {

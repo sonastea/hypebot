@@ -6,13 +6,6 @@ import (
 	"log"
 )
 
-type Themesong struct {
-	id       int
-	Guild_ID string `json:"guild_id"`
-	User_ID  string `json:"user_id"`
-	Filepath string `json:"filepath"`
-}
-
 var (
 	SONG_ADDED_SUCCESS   = "Added themesong ✅"
 	SONG_ADDED_FAIL      = "Error adding themesong ⚠️"

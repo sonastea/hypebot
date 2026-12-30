@@ -9,26 +9,15 @@ import (
 )
 
 type Guild struct {
-	id        int
-	UID       string `json:"uid"`
-	Active    int8   `json:"active"`
-	CreatedAt string `json:"createdAt,omitempty"`
-	UpdatedAt string `json:"updatedAt,omitempty"`
-}
-
-type GuildStore interface {
-	Add(guild_id string) error
-	Find(guild_id string) (bool, error)
-	Get(guild_id string) *Guild
-	Remove(guild_id string) error
-	GetTotalServed() (uint64, bool)
+	UID       string
+	Active    int8
+	CreatedAt string
+	UpdatedAt string
 }
 
 type Store struct {
 	datastore.BaseStore
 }
-
-var _ GuildStore = &Store{}
 
 func NewGuildStore(store datastore.BaseStore) *Store {
 	return &Store{BaseStore: store}
@@ -78,12 +67,6 @@ func (gs *Store) Reconcile(ids map[string]bool) error {
 		}
 	}
 	return tx.Commit()
-}
-
-func (gs *Store) Find(guild_id string) (bool, error) {
-	var found bool
-	err := gs.DB().QueryRow("SELECT EXISTS(SELECT 1 FROM Guild WHERE UID = ?)", guild_id).Scan(&found)
-	return found, err
 }
 
 func (gs *Store) Get(guild_id string) *Guild {

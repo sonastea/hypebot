@@ -4,32 +4,19 @@ import (
 	"database/sql"
 	"errors"
 	"log"
-	"time"
 
 	"github.com/sonastea/hypebot/internal/datastore"
 	"github.com/sonastea/hypebot/internal/datastore/themesong"
 )
 
 type User struct {
-	id        int
-	UID       string     `json:"uid"`
-	Guild_ID  string     `json:"guild_id"`
-	CreatedAt *time.Time `json:"createdAt,omitempty"`
-	UpdatedAt *time.Time `json:"updatedAt,omitempty"`
-}
-
-type UserStore interface {
-	Find(guild_id string, user_id string) bool
-	Add(user User) error
-	GetThemesong(guild_id string, user_id string) (filePath string, ok bool)
-	GetTotalServed() (uint64, bool)
+	UID      string
+	Guild_ID string
 }
 
 type Store struct {
 	datastore.BaseStore
 }
-
-var _ UserStore = &Store{}
 
 func NewUserStore(store datastore.BaseStore) *Store {
 	return &Store{BaseStore: store}

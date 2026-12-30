@@ -263,9 +263,6 @@ func FuzzMembership(f *testing.F) {
 			require.Equal(t, uint64(len(users)), total)
 			for _, key := range []string{"0", "1"} {
 				active, exists := guilds[key]
-				found, err := hb.guildStore.Find(key)
-				require.NoError(t, err)
-				require.Equal(t, exists, found)
 				g := hb.guildStore.Get(key)
 				if exists {
 					require.NotNil(t, g)
