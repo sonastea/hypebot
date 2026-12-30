@@ -96,13 +96,17 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
+      # Compiles FFmpeg and QuickJS only after a change in docker/tools.
+      - name: Publish the tools image if it is new
+        run: make tools-publish
+
       # The base tag moves with Go patch releases, which invalidate every
       # compiler entry. Key on its digest so a new toolchain saves a new cache.
       - name: Resolve Go base image
         id: golang
         shell: bash
         run: |
-          image=$(sed -nE 's/^FROM (golang:[^ ]+) AS build-deps$/\1/p' docker/*/Dockerfile | sort -u)
+          image=$(sed -nE 's/^FROM (golang:[^ ]+) AS build-deps$/\1/p' docker/hype*/Dockerfile | sort -u)
           digest=$(docker buildx imagetools inspect "$image" --format '{{.Manifest.Digest}}')
           [[ $digest == sha256:* ]]
           echo "digest=${digest#sha256:}" >> "$GITHUB_OUTPUT"
@@ -114,8 +118,8 @@ jobs:
         id: packages
         shell: bash
         run: |
-          image=$(sed -nE 's/^FROM golang:[^ ]+-alpine([0-9.]+) AS build-deps$/alpine:\1/p' docker/*/Dockerfile | sort -u)
-          packages=$(sed -nE 's/^RUN apk add --no-cache ([^&]+)$/\1/p' docker/*/Dockerfile | sort -u)
+          image=$(sed -nE 's/^FROM golang:[^ ]+-alpine([0-9.]+) AS build-deps$/alpine:\1/p' docker/hype*/Dockerfile | sort -u)
+          packages=$(sed -nE 's/^RUN apk add --no-cache ([^&]+)$/\1/p' docker/hype*/Dockerfile | sort -u)
           [[ -n $image && -n $packages ]]
           versions=$(xargs docker run --rm "$image" apk add --no-cache --simulate <<< "$packages")
           echo "$versions"
@@ -126,12 +130,12 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/compiler/go.tar
-          key: alpine-amd64-${{ steps.golang.outputs.digest }}-${{ steps.packages.outputs.hash }}-${{ hashFiles('docker/**', '.github/scripts/compiler-cache.Dockerfile', 'go.mod', 'go.sum') }}
-          # An older cache still holds the compiled FFmpeg and most Go packages.
+          key: alpine-go-amd64-${{ steps.golang.outputs.digest }}-${{ steps.packages.outputs.hash }}-${{ hashFiles('docker/hype*/**', '.github/scripts/compiler-cache.Dockerfile', 'go.mod', 'go.sum') }}
+          # An older cache still holds most compiled Go packages.
           restore-keys: |
-            alpine-amd64-${{ steps.golang.outputs.digest }}-${{ steps.packages.outputs.hash }}-
-            alpine-amd64-${{ steps.golang.outputs.digest }}-
-            alpine-amd64-
+            alpine-go-amd64-${{ steps.golang.outputs.digest }}-${{ steps.packages.outputs.hash }}-
+            alpine-go-amd64-${{ steps.golang.outputs.digest }}-
+            alpine-go-amd64-
 
       # cache-hit is only true for an exact key, so check for the file to also
       # seed from a fallback.

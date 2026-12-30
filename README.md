@@ -171,11 +171,17 @@ versions, module files and Dockerfiles, so a new Go patch release or Alpine
 update saves a new cache. When the key changes, the build starts from the most
 recent older cache. Go validates build
 inputs and the cache is partitioned by Alpine compiler and musl versions.
-The same cache holds the HypeBot image's own FFmpeg and QuickJS builds.
-`docker/hypebot/build-tools.sh` compiles only the audio formats the bot needs
-and `slim-python.sh` trims Python to what yt-dlp needs. Their versions and
-yt-dlp's are pinned in the Dockerfile, so update them there; yt-dlp especially,
-because YouTube changes regularly break old releases.
+`docker/hypebot/slim-python.sh` trims Python to what yt-dlp needs. yt-dlp's
+version is pinned in the HypeBot Dockerfile; update it often, because YouTube
+changes regularly break old releases.
+
+FFmpeg and QuickJS come from a separate `ghcr.io/sonastea/hypebot-tools` image,
+so ordinary builds don't compile them. `docker/tools` pins their versions and
+compiles only the audio formats the bot needs. To update them, or to move to a
+new Alpine release, edit that directory and push; CI publishes the new image
+before building HypeBot with it. To try a change first, run `make tools`, then
+build HypeBot with `docker build` as above.
+
 Base image pulls, Alpine package refreshes and image smoke tests still run.
 The two image pushes run concurrently, as do the two registry promotions.
 

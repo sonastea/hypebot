@@ -1,5 +1,8 @@
 # syntax=docker/dockerfile:1
 
+# The Makefile and CI pass the tag that matches docker/tools.
+ARG TOOLS_TAG=latest
+
 FROM golang:1.27-alpine3.23 AS build-deps
 
 RUN apk add --no-cache gcc musl-dev
@@ -24,22 +27,8 @@ RUN --mount=type=cache,target=/go/pkg/mod \
     GOCACHE=/root/.cache/go-build/$(apk list --installed musl-dev gcc | sha256sum | cut -c1-16) \
     go build -mod=readonly -trimpath -ldflags="-s -w" ./cmd/hypebot/
 
-FROM build-deps AS tools
-
-RUN apk add --no-cache make nasm perl pkgconf linux-headers openssl-dev opus-dev zlib-dev
-# Signed by the FFmpeg release key (FCF986EA15E6E293A5644F10B4322F04D67658D8).
-ADD --checksum=sha256:4ac09a40b68b0d5328c195b264ed92021d821bfc26dfba80c3be25c47aec2e3a \
-    https://ffmpeg.org/releases/ffmpeg-8.0.4.tar.xz /ffmpeg.tar.xz
-ADD --checksum=sha256:b376e839b322978313d929fd20663b11ba58b75df5a46c126dd19ea2fa70ad2a \
-    https://bellard.org/quickjs/quickjs-2026-06-04.tar.xz /quickjs.tar.xz
-COPY docker/hypebot/build-tools.sh /
-# Keep the finished build beside the Go cache, which CI carries between runs.
-RUN --mount=type=cache,id=hypebot-go,target=/cache,sharing=locked \
-    key=$({ cat /build-tools.sh; sha256sum /ffmpeg.tar.xz /quickjs.tar.xz; apk list --installed | sort; } | sha256sum | cut -c1-16); \
-    built=/cache/tools-$key.tar; \
-    if [ ! -e "$built" ]; then \
-        /build-tools.sh /ffmpeg.tar.xz /quickjs.tar.xz /out && tar -cf "$built.tmp" -C /out . && mv "$built.tmp" "$built"; \
-    fi && mkdir /tools && tar -xf "$built" -C /tools
+# FFmpeg and QuickJS, compiled by docker/tools.
+FROM ghcr.io/sonastea/hypebot-tools:$TOOLS_TAG AS tools
 
 FROM alpine:3.23 AS runtime-deps
 
@@ -47,7 +36,7 @@ COPY docker/hypebot/slim-python.sh /tmp/
 RUN apk add --no-cache opus python3 && /tmp/slim-python.sh && rm /tmp/slim-python.sh
 # QuickJS solves YouTube's JavaScript challenges; Deno alone is 93 MB.
 RUN echo '--js-runtimes quickjs' > /etc/yt-dlp.conf
-COPY --from=tools /tools/ /
+COPY --from=tools /tools /
 
 FROM runtime-deps
 

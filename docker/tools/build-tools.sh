@@ -32,4 +32,8 @@ cd "$src/ffmpeg"
 	--enable-filter=loudnorm,aresample,aformat,anull,atrim,asetpts,volume,sine
 make -j"$(nproc)"
 make install DESTDIR="$3"
-rm -rf "$src" "$3/usr/include" "$3/usr/share" "$3/usr/lib/pkgconfig"
+rm -rf "$3/usr/include" "$3/usr/share" "$3/usr/lib/pkgconfig"
+
+install -D -m 0644 -t "$3/usr/share/licenses/ffmpeg" LICENSE.md COPYING.LGPLv3 COPYING.GPLv3
+install -D -m 0644 -t "$3/usr/share/licenses/quickjs" "$src/quickjs/LICENSE"
+rm -rf "$src"
