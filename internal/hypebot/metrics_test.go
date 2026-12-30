@@ -73,7 +73,7 @@ func TestQueueMetrics(t *testing.T) {
 
 func TestDownloadMetrics(t *testing.T) {
 	useFakeYtdlp(t)
-	t.Setenv("FAKE_YTDLP_SIMULATE_STDOUT", "True|NA\n")
+	t.Setenv("FAKE_YTDLP_STDOUT", "True|NA\n")
 	hb := newDownloadBot()
 	scrape := instrument(t, hb)
 	hb.downloadSem <- struct{}{}

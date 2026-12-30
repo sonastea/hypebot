@@ -194,8 +194,10 @@ func FuzzSetTimes(f *testing.F) {
 		if valid {
 			require.Equal(t, strconv.FormatFloat(st.Seconds(), 'f', -1, 64), gotStart)
 			require.Equal(t, strconv.FormatFloat(d, 'f', -1, 64), gotDuration)
-			require.False(t, (VideoMetaData{Duration: st.Seconds()}).validStart(gotStart))
-			require.True(t, (VideoMetaData{Duration: st.Seconds() + 1}).validStart(gotStart))
+			if st.Seconds()+1 < maxVideoSeconds {
+				require.EqualError(t, checkVideo("False|"+gotStart, gotStart), "Invalid start time ⚠️")
+				require.NoError(t, checkVideo(fmt.Sprintf("False|%f", st.Seconds()+1), gotStart))
+			}
 		}
 	})
 }
@@ -306,9 +308,8 @@ func FuzzSetURL(f *testing.F) {
 			again, ok := youtubeURL(link)
 			require.True(t, ok)
 			require.Equal(t, link, again)
-			for _, args := range [][]string{validationArgs(link), buildArgs(link, "a.opus", "0", "5")} {
-				require.Equal(t, []string{"--", link}, args[len(args)-2:])
-			}
+			args := buildArgs(link, "a.opus", "0", "5")
+			require.Equal(t, []string{"--", link}, args[len(args)-2:])
 		}
 		// Generate a valid ID from arbitrary bytes, independent of the parser.
 		const alphabet = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_"

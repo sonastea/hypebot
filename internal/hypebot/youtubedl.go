@@ -3,13 +3,13 @@ package hypebot
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"log"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -24,14 +24,6 @@ const (
 	SEND_TIMEOUT        = 5 * time.Second
 	POST_PLAYBACK_DELAY = 1500 * time.Millisecond
 )
-
-type VideoMetaData struct {
-	ID          string  `json:"id"`
-	Title       string  `json:"title"`
-	OriginalURL string  `json:"original_url"`
-	UploadDate  string  `json:"upload_date"`
-	Duration    float64 `json:"duration"`
-}
 
 // Each download has a fresh UUID. On failure discard only that new file.
 func (hb *HypeBot) setThemesong(path, guildID, userID string) string {
@@ -105,18 +97,6 @@ func (hb *HypeBot) downloadVideo(url, start_time, duration string) (file_path st
 
 	var filePath string
 
-	valid, err := hb.validateUrl(url)
-	if !valid {
-		log.Println("Video validation failed")
-		return "", err
-	}
-
-	result = "fetch"
-	ytdl, err := exec.LookPath("yt-dlp")
-	if err != nil {
-		log.Printf("It seems like yt-dlp was not found: %v", err)
-		return "", err
-	}
 	dir, err := os.Getwd()
 	if err != nil {
 		log.Printf("It seems like the directory was not found: %v", err)
@@ -132,33 +112,19 @@ func (hb *HypeBot) downloadVideo(url, start_time, duration string) (file_path st
 	fileNameComp := uuid.New().String()
 	opusFile := songsDir + fileName + ".opus"
 	opusFileComp := songsDir + fileNameComp + ".opus"
-	defer removeFile(opusFile)
+	// yt-dlp may leave partial files with other extensions, such as .webm.part.
+	defer func() {
+		leftovers, _ := filepath.Glob("songs/" + fileName + ".*")
+		for _, path := range leftovers {
+			removeFile(path)
+		}
+	}()
 	defer removeFile(opusFileComp)
-	filePath = fmt.Sprintf("./songs/%s.dca", fileName)
+	filePath = fmt.Sprintf("./songs/%s.dca", fileNameComp)
 
-	args := buildArgs(url, fileName+".opus", start_time, duration)
-	cmd := exec.Command(ytdl, args...)
-	data, err := cmd.Output()
-	if err != nil && !isYtdlpMaxDownloads(err) {
-		log.Printf("{yt-dlp}-unhandled: %v", err)
-		return "", fmt.Errorf("There was an error processing your request ⚠️")
-	}
-
-	if len(data) < 1 {
-		log.Println("{yt-dlp}-no_data")
-		return "", fmt.Errorf("Unable to retrieve requested audio ⚠️")
-	}
-
-	videoMetaData := VideoMetaData{}
-	err = json.Unmarshal(data, &videoMetaData)
+	result, err = fetchAudio(url, opusFile, start_time, duration)
 	if err != nil {
 		return "", err
-	}
-
-	// Check for valid start time
-	if !videoMetaData.validStart(start_time) {
-		result = "validation"
-		return "", fmt.Errorf("Invalid start time ⚠️")
 	}
 
 	result = "encode"
@@ -167,7 +133,7 @@ func (hb *HypeBot) downloadVideo(url, start_time, duration string) (file_path st
 		log.Printf("ffmpeg not found in $PATH: %v", err)
 		return "", err
 	}
-	args = []string{
+	args := []string{
 		"-i",
 		opusFile,
 		"-filter:a",
@@ -175,7 +141,7 @@ func (hb *HypeBot) downloadVideo(url, start_time, duration string) (file_path st
 		opusFileComp,
 	}
 
-	cmd = exec.Command(fmpg, args...)
+	cmd := exec.Command(fmpg, args...)
 	err = cmd.Run()
 	if err != nil {
 		log.Printf("error while running ffmpeg: %v", err)
@@ -190,7 +156,7 @@ func (hb *HypeBot) downloadVideo(url, start_time, duration string) (file_path st
 	}
 	defer encodeSession.Cleanup()
 
-	dcaFile, err := os.Create(songsDir + fileName + ".dca")
+	dcaFile, err := os.Create(filePath)
 	if err != nil {
 		log.Printf("failed to create dca file: %v", err)
 		return "", err
@@ -208,57 +174,59 @@ func (hb *HypeBot) downloadVideo(url, start_time, duration string) (file_path st
 	return filePath, nil
 }
 
-func (m VideoMetaData) validStart(start string) bool {
-	seconds, err := strconv.ParseFloat(start, 64)
-	return err == nil && seconds >= 0 && seconds < m.Duration
-}
+// downloadStarted is printed by yt-dlp once it has accepted a video, which
+// separates problems with the video from failures while fetching its audio.
+const downloadStarted = "download-started"
 
-func validationArgs(url string) []string {
-	args := []string{
-		"--extract-audio",
-		"--ignore-errors",
-		"--no-playlist",
-		"--no-check-formats",
-		"--print", "%(is_live)s|%(duration)s",
-		"--simulate",
-	}
-
-	return append(appendCommonYtdlpArgs(args), "--", url)
-}
-
-func (hb *HypeBot) validateUrl(url string) (bool, error) {
+// fetchAudio checks the video and saves the requested clip as opusFile. One
+// yt-dlp run does both, because solving YouTube's JavaScript challenge takes
+// most of the time and every run has to solve it again. The result is the
+// metrics label for the stage that was reached.
+func fetchAudio(url, opusFile, start, duration string) (result string, err error) {
 	ytdl, err := exec.LookPath("yt-dlp")
 	if err != nil {
 		log.Printf("{yt-dlp}-not_found: %v", err)
-		return false, fmt.Errorf("There was an error processing your command :warning:")
+		return "validation", fmt.Errorf("There was an error processing your command :warning:")
 	}
+
 	var stdout, stderr bytes.Buffer
-	cmd := exec.Command(ytdl, validationArgs(url)...)
+	cmd := exec.Command(ytdl, buildArgs(url, filepath.Base(opusFile), start, duration)...)
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
-
-	if err = cmd.Run(); err != nil && !isYtdlpMaxDownloads(err) {
-		dlerr := parseYtdlpError(stderr.String())
-		log.Printf("{yt-dlp}-validation_error: %v", err)
-		return false, fmt.Errorf("%s :warning:", dlerr)
+	runErr := cmd.Run()
+	if isYtdlpMaxDownloads(runErr) {
+		runErr = nil
 	}
 
-	if err := checkVideoLimits(stdout.String()); err != nil {
-		return false, err
+	metadata, rest, _ := strings.Cut(stdout.String(), "\n")
+	if runErr != nil && !strings.Contains(rest, downloadStarted) {
+		log.Printf("{yt-dlp}-validation_error: %v", runErr)
+		return "validation", fmt.Errorf("%s :warning:", parseYtdlpError(stderr.String()))
+	}
+	if err := checkVideo(metadata, start); err != nil {
+		log.Printf("Video validation failed: %v", err)
+		return "validation", err
 	}
 
-	return true, nil
+	if runErr != nil {
+		log.Printf("{yt-dlp}-unhandled: %v", runErr)
+		return "fetch", fmt.Errorf("There was an error processing your request ⚠️")
+	}
+	if info, err := os.Stat(opusFile); err != nil || info.Size() == 0 {
+		log.Println("{yt-dlp}-no_data")
+		return "fetch", fmt.Errorf("Unable to retrieve requested audio ⚠️")
+	}
+	return "fetch", nil
 }
 
 // maxVideoSeconds is the longest video a themesong can be clipped from.
 const maxVideoSeconds = 600
 
-// checkVideoLimits rejects live videos and videos of maxVideoSeconds or more,
-// given yt-dlp's "%(is_live)s|%(duration)s" output. yt-dlp prints NA for
-// missing fields.
-func checkVideoLimits(output string) error {
-	line, _, _ := strings.Cut(strings.TrimSpace(output), "\n")
-	isLive, duration, _ := strings.Cut(strings.TrimSpace(line), "|")
+// checkVideo rejects live videos, videos of maxVideoSeconds or more and clips
+// starting past the end, given yt-dlp's "%(is_live)s|%(duration)s" output.
+// yt-dlp prints NA for missing fields.
+func checkVideo(metadata, start string) error {
+	isLive, duration, _ := strings.Cut(strings.TrimSpace(metadata), "|")
 
 	if isLive == "True" {
 		return fmt.Errorf("Unable to process a live video :warning:")
@@ -271,6 +239,9 @@ func checkVideoLimits(output string) error {
 	}
 	if seconds >= maxVideoSeconds {
 		return fmt.Errorf("Video must not exceed 10 minutes :warning:")
+	}
+	if from, err := strconv.ParseFloat(start, 64); err != nil || from < 0 || from >= seconds {
+		return fmt.Errorf("Invalid start time ⚠️")
 	}
 
 	return nil
@@ -296,9 +267,29 @@ func parseYtdlpError(stderr string) string {
 	return "Unable to process video"
 }
 
-// appendCommonYtdlpArgs adds proxy, cookies, and POToken args used by both
-// buildArgs and validateUrl.
-func appendCommonYtdlpArgs(args []string) []string {
+func buildArgs(url, opusFile, start_time, duration string) []string {
+	args := []string{
+		"--extract-audio",
+		// Otherwise a failed download still exits 101 because of --max-downloads.
+		"--abort-on-error",
+		"--audio-format", "opus",
+		"--max-downloads", "1",
+		"--paths", "songs/",
+		"--no-playlist",
+		"--no-color",
+		"--no-check-formats",
+		"--quiet",
+		// Some --print stages only simulate the download unless told otherwise.
+		"--no-simulate",
+		"--print", "pre_process:%(is_live)s|%(duration)s",
+		// Without the "s" unit yt-dlp rounds a fractional start time.
+		"--match-filters", fmt.Sprintf("!is_live & duration < %d & duration > %ss", maxVideoSeconds, start_time),
+		"--print", "before_dl:" + downloadStarted,
+		"--output", opusFile,
+		"--downloader", "ffmpeg",
+		"--downloader-args", fmt.Sprintf("ffmpeg:-ss %s -t %s -b:a 96k", start_time, duration),
+	}
+
 	if len(strings.TrimSpace(ProxyURL)) > 0 {
 		args = append(args, "--proxy", ProxyURL)
 	}
@@ -311,28 +302,7 @@ func appendCommonYtdlpArgs(args []string) []string {
 		)
 	}
 
-	return args
-}
-
-func buildArgs(url, opusFile, start_time, duration string) []string {
-	args := []string{
-		"-v",
-		"--extract-audio",
-		"--ignore-errors",
-		"--audio-format", "opus",
-		"--max-downloads", "1",
-		"--paths", "songs/",
-		"--no-playlist",
-		"--no-color",
-		"--no-check-formats",
-		"--print-json",
-		"--quiet",
-		"--output", opusFile,
-		"--downloader", "ffmpeg",
-		"--downloader-args", fmt.Sprintf("ffmpeg:-ss %s -t %s -b:a 96k", start_time, duration),
-	}
-
-	return append(appendCommonYtdlpArgs(args), "--", url)
+	return append(args, "--", url)
 }
 
 func (hb *HypeBot) playTrack(vc *discordgo.VoiceConnection, trackPath string) error {
