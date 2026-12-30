@@ -221,11 +221,30 @@ jobs:
           LATEST: ${{ steps.version.outputs.latest }}
         run: |
           if ! gh release view "$VERSION" > /dev/null 2>&1; then
-            # Release emails read "Release <tag> - <title>"; untitled repeats the tag.
-            # Use the commit subject without its "type(scope)!: " prefix.
+            # Release emails read "Release <tag> - <title>". Publish under the commit
+            # subject, without its "type(scope)!: " prefix; retitle renames it later.
             title=$(git log -1 --format=%s "$GITHUB_SHA" | sed -E 's/^[a-z]+(\([^)]*\))?!?: *//')
             gh release create "$VERSION" --title "$title" --target "$GITHUB_SHA" --generate-notes --latest="$LATEST"
           fi
+
+  # Title the release with its version once the email has gone out. Separate from
+  # the release job so that the wait doesn't delay the deployment.
+  retitle:
+    needs: release
+    if: needs.release.outputs.version != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - name: Title the release with its version
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ needs.release.outputs.version }}
+        run: |
+          sleep 60
+          gh release edit "$VERSION" --title "$VERSION"
 
   deploy:
     needs: release
